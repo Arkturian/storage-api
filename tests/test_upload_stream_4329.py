@@ -170,3 +170,12 @@ def test_visibility_cannot_be_chosen(env, field):
     assert r.status_code == 200, r.text
     is_public, _, md, *_ = _row(eng, r.json()["id"])
     assert not is_public and '"private_media": true' in md
+
+
+def test_ttl_hours_sets_expiry_and_is_bounded(env):
+    c, _, eng = env
+    r = _put(c, ttl_hours=2)
+    assert r.status_code == 200, r.text
+    assert _count(eng, "SELECT expires_at IS NOT NULL FROM storage_objects WHERE id=:i", i=r.json()["id"]) == 1
+    assert _put(c, ttl_hours=0).status_code == 422
+    assert _put(c, ttl_hours=721).status_code == 422
