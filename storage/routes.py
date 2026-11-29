@@ -2429,6 +2429,7 @@ async def upload_stream(
     context: Optional[str] = Query(None),
     collection_id: Optional[str] = Query(None),
     grant_scope: Optional[str] = Query(None, description="Bind the new object to this scope (media_grants)"),
+    ttl_hours: Optional[int] = Query(None, ge=1, le=720, description="Auto-delete the object after N hours (tests, temporary files)"),
     x_content_sha256: Optional[str] = Header(None, alias="X-Content-SHA256"),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
@@ -2501,7 +2502,7 @@ async def upload_stream(
         try:
             saved_obj = await save_file_and_record(
                 db, owner_user_id=owner_id, data=b"", original_filename=filename, context=context,
-                is_public=False, collection_id=collection_id, tenant_id=tenant_id,
+                is_public=False, collection_id=collection_id, tenant_id=tenant_id, ttl_hours=ttl_hours,
                 streamed={"src_path": tmp, "size": total, "checksum": checksum, "head": bytes(head)},
             )
         except ValueError as exc:
