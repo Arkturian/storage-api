@@ -28,8 +28,12 @@ async def save_file_and_record(
     mime_type: Optional[str] = None,
     ttl_hours: Optional[int] = None,
     encrypted: bool = False,
+    streamed: Optional[dict] = None,
 ) -> StorageObject:
     """Save file via GenericStorageService and create a StorageObject row.
+
+    streamed (#4329): {src_path, size, checksum, head} of a body already on
+    disk in generic_storage.stream_dir(tenant); `data` is then ignored.
 
     encrypted=True (#3230): copy mode only; ciphertext on disk, wrapped keys in
     the row, always private (is_public=0 + private_media=1, one-way), no
@@ -99,6 +103,16 @@ async def save_file_and_record(
             owner_user_id=owner_user_id,
             context=context,
             reference_path=reference_path,
+            tenant_id=tenant_id or "arkturian",
+            mime_type=mime_type,
+        )
+    elif streamed is not None:
+        # #4329: the body was streamed to disk by the caller, never held in memory.
+        saved = await generic_storage.save_from_path(
+            **streamed,
+            original_filename=original_filename,
+            owner_user_id=owner_user_id,
+            context=context,
             tenant_id=tenant_id or "arkturian",
             mime_type=mime_type,
         )

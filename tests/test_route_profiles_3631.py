@@ -48,7 +48,7 @@ EXPECTED = {
     },
     P.INGEST: {("POST", "/storage/upload")},
     P.PROJECT_UPLOADER: {
-        ("POST", "/storage/upload"), ("POST", "/storage/sign"),
+        ("POST", "/storage/upload"), ("PUT", "/storage/upload-stream"), ("POST", "/storage/sign"),
         ("POST", "/storage/objects/1/grants"), ("DELETE", "/storage/objects/1/grants"),
     },
     P.YOUTUBE_UPLOADER: {("POST", "/storage/upload"), ("GET", "/storage/list")},

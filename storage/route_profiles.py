@@ -56,6 +56,7 @@ ROUTE_PROFILES = {
     ),
     PROJECT_UPLOADER: (
         ("POST", "/storage/upload"),
+        ("PUT", "/storage/upload-stream"),  # #4329: large private files, streamed
         ("POST", "/storage/sign"),
         ("POST", _OBJECT + "/grants"),
         ("DELETE", _OBJECT + "/grants"),

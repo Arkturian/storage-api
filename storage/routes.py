@@ -2392,6 +2392,140 @@ async def _consume_upload_ticket(ticket: Dict[str, Any], request: Request, db: S
     return _resp
 
 
+# --- Streamed upload (#4329): one large private file, bounded memory --------
+# Every other upload path holds the whole body in memory (`await file.read()`,
+# `await request.body()`) and is capped at MAX_FILE_SIZE (500 MiB). Two hours of
+# radio as WAV is 1.4 to 2.1 GB. This path writes the body to disk while it
+# arrives, hashes it on the way and never holds more than one chunk.
+_STREAM_HEAD_BYTES = 8192
+_STREAM_DISK_RESERVE = 1024 ** 3  # keep 1 GiB free beyond the upload itself
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _stream_too_large(limit: int) -> HTTPException:
+    return HTTPException(status_code=413, detail={
+        "error": f"file larger than {limit} bytes", "code": "upload_too_large", "max_bytes": limit})
+
+
+def _check_stream_scope(request: Request, db: Session, grant_scope: Optional[str]) -> None:
+    """A profiled key may stream only as project-uploader, and bind only its own scopes."""
+    from storage import route_profiles
+    row = _presented_tenant_key(request, db)
+    if row is None or not row.route_profile:
+        return
+    if row.route_profile != route_profiles.PROJECT_UPLOADER:
+        raise HTTPException(status_code=403, detail={"error": "not available for this key", "code": "route_profile_denied"})
+    own = _key_sign_scopes(row) or set()
+    for scope in (grant_scope or "").split(","):
+        if scope and not route_profiles.project_scope_allowed(scope, own):
+            raise HTTPException(status_code=403, detail={
+                "error": "grant_scope must be an agent scope or this key's own scope", "code": "ingest_upload_refused"})
+
+
+@router.put("/upload-stream", response_model=StorageObjectResponse)
+async def upload_stream(
+    request: Request,
+    filename: str = Query(..., description="Name the stored object carries, e.g. 'sendung.wav'"),
+    context: Optional[str] = Query(None),
+    collection_id: Optional[str] = Query(None),
+    grant_scope: Optional[str] = Query(None, description="Bind the new object to this scope (media_grants)"),
+    x_content_sha256: Optional[str] = Header(None, alias="X-Content-SHA256"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    tenant_id: str = Depends(get_tenant_id),
+):
+    """#4329: store one large file, always private, streamed to disk.
+
+    PUT the raw bytes as the request body (no multipart, no base64) with the
+    usual X-API-KEY. Up to STREAM_MAX_FILE_SIZE (2 GiB). Memory stays bounded:
+    the body is written chunk by chunk and hashed on the way.
+
+    - X-Content-SHA256 (optional, 64 hex): checked against the received bytes;
+      a mismatch stores nothing (422 checksum_mismatch).
+    - Too large: 413 upload_too_large, before reading when Content-Length
+      says so, otherwise as soon as the limit is passed. Nothing is stored.
+    - No public, no AI, no transcoding: the object is private_media and read
+      through /storage/sign like any private upload.
+    """
+    limit = settings.STREAM_MAX_FILE_SIZE
+    filename = _resolve_upload_filename(filename, None, False)
+    grant_scope = _check_upload_scope(grant_scope)
+    _check_stream_scope(request, db, grant_scope)
+    expected = (x_content_sha256 or "").strip().lower() or None
+    if expected is not None and not _SHA256_RE.match(expected):
+        raise HTTPException(status_code=422, detail={"error": "X-Content-SHA256 must be 64 hex characters", "code": "invalid_checksum"})
+    declared = request.headers.get("content-length")
+    if declared is not None:
+        if not declared.isdigit():
+            raise HTTPException(status_code=400, detail={"error": "invalid Content-Length", "code": "invalid_length"})
+        if int(declared) > limit:
+            raise _stream_too_large(limit)
+        if int(declared) == 0:
+            raise HTTPException(status_code=400, detail={"error": "empty body — PUT the raw file bytes", "code": "empty_upload"})
+    from storage.service import generic_storage
+    spool_dir = generic_storage.stream_dir(tenant_id)
+    need = (int(declared) if declared else limit) + _STREAM_DISK_RESERVE
+    if shutil.disk_usage(spool_dir).free < need:
+        raise HTTPException(status_code=507, detail={"error": "not enough disk space for this upload", "code": "insufficient_storage"})
+    owner_id = current_user.id
+    # The body may take minutes; do not hold a pooled DB connection meanwhile
+    # (#2315). The session reconnects on its next use below.
+    db.close()
+
+    import secrets as _secrets
+    import aiofiles
+    tmp = spool_dir / f".incoming-{_secrets.token_hex(16)}.part"
+    try:
+        hasher = hashlib.sha256()
+        head = bytearray()
+        total = 0
+        async with aiofiles.open(tmp, "xb") as out:
+            async for chunk in request.stream():
+                if not chunk:
+                    continue
+                total += len(chunk)
+                if total > limit:
+                    raise _stream_too_large(limit)
+                hasher.update(chunk)
+                if len(head) < _STREAM_HEAD_BYTES:
+                    head += chunk[:_STREAM_HEAD_BYTES - len(head)]
+                await out.write(chunk)
+        if total == 0:
+            raise HTTPException(status_code=400, detail={"error": "empty body — PUT the raw file bytes", "code": "empty_upload"})
+        if declared is not None and total != int(declared):
+            raise HTTPException(status_code=400, detail={"error": "body shorter than Content-Length", "code": "incomplete_upload"})
+        checksum = hasher.hexdigest()
+        if expected is not None and checksum != expected:
+            raise HTTPException(status_code=422, detail={
+                "error": "received bytes do not match X-Content-SHA256", "code": "checksum_mismatch", "sha256": checksum})
+        try:
+            saved_obj = await save_file_and_record(
+                db, owner_user_id=owner_id, data=b"", original_filename=filename, context=context,
+                is_public=False, collection_id=collection_id, tenant_id=tenant_id,
+                streamed={"src_path": tmp, "size": total, "checksum": checksum, "head": bytes(head)},
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=500, detail={"error": str(exc), "code": "store_failed"})
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)  # gone already when it was renamed into place
+        except OSError:
+            pass
+    _mj = dict(saved_obj.metadata_json or {})
+    _mj["private_media"] = True
+    saved_obj.metadata_json = _mj
+    db.commit()
+    db.refresh(saved_obj)
+    _einstufung.schatten_bald(saved_obj, grant_scope=grant_scope,
+                              explizit=_einstufung.ausdruecklich(False, True, False, None))
+    from types import SimpleNamespace as _NS
+    _bound = _bind_on_upload(db, saved_obj, grant_scope, _NS(id=owner_id))
+    _resp = StorageObjectResponse.from_orm(saved_obj)
+    _resp.grant_scope = _bound
+    _hydrate_storage_urls(_resp, saved_obj, request)
+    return _resp
+
+
 # --- Chunked base64 upload: for clients with no network and small arg limits --
 # ChatGPT's sandbox has NO outbound network at all (verified 2026-08-04:
 # `curl https://1.1.1.1` → Connection refused), so the upload-ticket + PUT path

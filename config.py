@@ -89,6 +89,10 @@ class Settings:
 
     # Media Settings
     MAX_FILE_SIZE: int = int(os.getenv("STORAGE_MAX_FILE_SIZE", os.getenv("MAX_FILE_SIZE", "524288000")))  # 500MB default
+    # #4329: PUT /storage/upload-stream writes the body to disk as it arrives, so it
+    # may take more than the in-memory paths above. 2 GiB covers two hours of
+    # 48 kHz stereo WAV at 24 bit (about 2.07 GB). nginx must allow it too.
+    STREAM_MAX_FILE_SIZE: int = int(os.getenv("STORAGE_STREAM_MAX_FILE_SIZE", str(2 * 1024 ** 3)))
     ALLOWED_IMAGE_TYPES: list = ["image/jpeg", "image/png", "image/webp"]
     ALLOWED_VIDEO_TYPES: list = ["video/mp4", "video/quicktime", "video/x-msvideo", "video/webm"]
     ALLOWED_AUDIO_TYPES: list = ["audio/mpeg", "audio/wav", "audio/aac", "audio/mp4", "audio/webm"]
