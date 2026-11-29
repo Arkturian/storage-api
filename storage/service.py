@@ -448,6 +448,39 @@ class GenericStorageService:
             **metadata,
         }
 
+    def stream_dir(self, tenant_id: str = "arkturian") -> Path:
+        """Where a streamed upload is spooled: the tenant media dir itself, so
+        the finished file is renamed into place on the same filesystem (#4329)."""
+        return self._get_tenant_dir(self.media_dir, tenant_id)
+
+    async def save_from_path(self, *, src_path: Path, size: int, checksum: str, head: bytes,
+                             original_filename: str, owner_user_id: int, context: Optional[str] = None,
+                             tenant_id: str = "arkturian", mime_type: Optional[str] = None) -> dict:
+        """Like save(), for bytes that already sit in src_path (#4329, streamed upload).
+
+        The caller streamed the body to src_path inside stream_dir(tenant_id),
+        counted the size and hashed it on the way. Nothing here reads the whole
+        file into memory: the type comes from the first bytes (`head`), the
+        file is renamed into place, and metadata is read from the path.
+        """
+        mime = mime_type if mime_type and mime_type != "application/octet-stream" else self._detect_mime_type(head, original_filename)
+        filename = self._create_filename(original_filename, owner_user_id, context)
+        tenant_media_dir = self._get_tenant_dir(self.media_dir, tenant_id)
+        file_path = self._confined(tenant_media_dir, filename)
+        if file_path.exists():
+            raise ValueError("storage filename already taken")
+        os.replace(src_path, file_path)
+        mime = reconcile_audio_mime(file_path, mime, original_filename)
+        metadata = await self._extract_metadata(file_path, mime, tenant_id)
+        return {
+            "object_key": filename,
+            "original_filename": original_filename,
+            "file_size_bytes": size,
+            "mime_type": mime,
+            "checksum": checksum,
+            **metadata,
+        }
+
     async def save_reference(
         self,
         *,
