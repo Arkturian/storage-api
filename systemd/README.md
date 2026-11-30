@@ -16,3 +16,11 @@ Secrets stay out: units reference `EnvironmentFile=` paths only
 
 Not mirrored here: `storage-api.service` (main service), `storage-safety-worker`,
 `storage-embeddings-worker`.
+
+`celery-beat` was taken out on 30.11.2026 (#4426): it had no scheduled task,
+ran as root and is disabled on arkserver. Scheduled jobs of storage-api run
+from cron (`/etc/cron.d/storage-ttl-cleanup`) and their own units
+(storage-cache-cleanup, storage-opencloud-sync). A future periodic Celery task
+gets a new beat unit with the broker from `secrets.env` and
+`User=storageworker`; the old unit is in git history and in
+`/root/backups/4426-celery-beat-20261130T084201Z/`.

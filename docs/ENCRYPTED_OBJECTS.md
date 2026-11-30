@@ -87,7 +87,7 @@ storage-api `www-data` mit php-fpm, nginx und Nachbar-APIs. Dazu ist Swap aktiv,
    für celery-worker, storage-ai-worker, storage-safety-worker und storage-embeddings-worker. Bisher stand das in
    `30-www-data.conf`.
 5. **Weitere DB-Schreiber:**
-   - Als root laufen celery-beat, storage-opencloud-sync, storage-cache-cleanup und `/etc/cron.d/storage-ttl-cleanup`.
+   - Als root laufen storage-opencloud-sync, storage-cache-cleanup und `/etc/cron.d/storage-ttl-cleanup`. celery-beat ist seit 30.11.2026 stillgelegt (#4426).
      Sie bekommen `UMask=0002` bzw. `umask 0002`, sonst legt ein root-Lauf nach einem Neustart `-wal`/`-shm` mit 0644
      an.
    - `storage-ttl-cleanup` läuft als root oder als `storageapi`, **nicht** als `storageworker`, weil er Chiffrat in
