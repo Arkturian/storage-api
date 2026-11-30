@@ -20,6 +20,10 @@ Who holds which profile (read from the callers' code, 21.11.2026):
                  27.11.2026): stores private and encrypted attachments and
                  history exports as its own machine account, reads and deletes
                  only those. No sign, no grants, no listing, nothing public.
+  chat-signer    content-api for chat attachments (6689/I2, Alex 30.11.2026):
+                 publishes a person's or an agent's own file to one chat:<kanal-id>,
+                 unbinds it again, drops a deleted channel's bindings and is the
+                 only key that signs chat: scopes (storage/scope_rules.py).
 """
 import re
 from typing import Callable, Iterable, Mapping, Optional
@@ -32,6 +36,7 @@ INGEST = "ingest"
 PROJECT_UPLOADER = "project-uploader"
 YOUTUBE_UPLOADER = "youtube-uploader"
 CLOUD_NODE = "cloud-node"
+CHAT_SIGNER = "chat-signer"
 
 ROUTE_PROFILES = {
     PORTAL_SIGNER: (
@@ -64,6 +69,12 @@ ROUTE_PROFILES = {
     YOUTUBE_UPLOADER: (
         ("POST", "/storage/upload"),
         ("GET", "/storage/list"),
+    ),
+    CHAT_SIGNER: (
+        ("POST", "/storage/sign"),
+        ("POST", "/storage/grants/share"),
+        ("POST", "/storage/grants/unshare"),
+        ("POST", "/storage/grants/drop"),
     ),
     CLOUD_NODE: (
         ("POST", "/storage/upload"),
@@ -110,7 +121,8 @@ def ingest_upload_problem(form, headers: Mapping[str, str]) -> Optional[str]:
 
 def project_scope_allowed(scope: str, own_scopes: Iterable[str]) -> bool:
     """A scope project-uploader may bind: an agent, or one its key may sign."""
-    return scope.startswith(_PROJECT_SCOPE_PREFIXES) or scope in set(own_scopes)
+    from storage.scope_rules import sign_scope_matches
+    return scope.startswith(_PROJECT_SCOPE_PREFIXES) or sign_scope_matches(scope, own_scopes)
 
 
 def project_upload_problem(form, headers: Mapping[str, str], own_scopes: Iterable[str]) -> Optional[str]:

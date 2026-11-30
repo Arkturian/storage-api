@@ -2,7 +2,7 @@
 """Route-profile keys for services of this instance (#4359).
 
 Subcommands
-  create --profile P --tenant T [--scope S ...] --label L --env-file F --var NAME [--rotate]
+  create --profile P --tenant T [--scope S ...] [--publish KIND ...] --label L --env-file F --var NAME [--rotate]
       Make sure NAME in F holds an active key of profile P for tenant T.
       Writes the value only into F (0600 for a new file, backup next to an
       existing one). Run again: nothing changes. --rotate replaces the key
@@ -40,7 +40,7 @@ with contextlib.redirect_stdout(sys.stderr):
 
 def _key(info: KeyInfo) -> dict:
     return {"rowid": info.rowid, "tenant": info.tenant_id, "profile": info.route_profile,
-            "scopes": list(info.scopes), "label": info.label, "active": info.is_active,
+            "scopes": list(info.scopes), "publish": list(info.publish), "label": info.label, "active": info.is_active,
             "fingerprint": info.fingerprint, "length": info.length,
             "last_used_at": info.last_used_at.isoformat() if info.last_used_at else None}
 
@@ -52,6 +52,7 @@ def _parser() -> argparse.ArgumentParser:
     c.add_argument("--profile", required=True)
     c.add_argument("--tenant", required=True)
     c.add_argument("--scope", action="append", default=[])
+    c.add_argument("--publish", action="append", default=[])
     c.add_argument("--label", required=True)
     c.add_argument("--env-file", required=True)
     c.add_argument("--var", required=True)
@@ -84,7 +85,7 @@ def main(argv: Optional[Sequence[str]] = None, session_factory: Optional[Callabl
             EnvFile.check_name(args.var)
             res = svc.create(profile=args.profile, tenant_id=args.tenant, scopes=args.scope,
                              label=args.label, env_file=EnvFile(Path(args.env_file)), var=args.var,
-                             rotate=args.rotate)
+                             rotate=args.rotate, publish=args.publish)
             emit({"action": res.action, "var": args.var, "env_file": args.env_file,
                   "backup": str(res.backup) if res.backup else None, "key": _key(res.key),
                   "deactivated": _key(res.deactivated) if res.deactivated else None})

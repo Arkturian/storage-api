@@ -9,9 +9,11 @@ the one place that creates, lists and deactivates them, so the customer run
 Rules:
   * The key value is generated here and written only into the target env
     file (mode 0600). Callers see its fingerprint and length, never the value.
-  * Only profiles whose rights are fully described by profile + scopes are
-    supported (``SUPPORTED``). Keys that need extra flags (may_*, is_service)
-    stay an operator task.
+  * Only profiles whose rights are fully described by profile, scopes and
+    publish kinds are supported (``SUPPORTED``). Keys that need other flags
+    (may_*, is_service) stay an operator task.
+  * A scope is one exact name, or ``<kind>:*`` for a kind the profile owns
+    (storage/scope_rules.py). Every other wildcard is refused.
   * A profile key never becomes ``tenants.default_api_key``; that would make
     it the tenant's general key.
   * Keys are deactivated, never deleted, so their history stays readable.
@@ -28,21 +30,35 @@ from typing import Iterable, List, Optional, Sequence
 from sqlalchemy.orm import Session
 
 from models import Tenant, TenantAPIKey
-from storage import route_profiles
+from storage import route_profiles, scope_rules
 from storage.env_file import EnvFile
 
 
 @dataclass(frozen=True)
 class ProfileRule:
-    """What a key of this profile needs besides the profile name."""
+    """What a key of this profile needs besides the profile name.
+
+    fixed_scopes / fixed_publish: the profile has exactly these; the command
+    sets them when none are given and refuses any other value.
+    wildcard_kinds: kinds for which ``<kind>:*`` is accepted as a scope.
+    publish_kinds: target kinds a key of this profile may be given (--publish)."""
     scope_required: bool
     scopes_allowed: bool
+    wildcard_kinds: frozenset = frozenset()
+    publish_kinds: frozenset = frozenset()
+    fixed_scopes: tuple = ()
+    fixed_publish: tuple = ()
 
 
 SUPPORTED = {
     route_profiles.PROJECT_UPLOADER: ProfileRule(scope_required=True, scopes_allowed=True),
     route_profiles.YOUTUBE_UPLOADER: ProfileRule(scope_required=False, scopes_allowed=False),
     route_profiles.INGEST: ProfileRule(scope_required=False, scopes_allowed=False),
+    # 6689/I2: content-api publishes chat attachments and is their only signer.
+    route_profiles.CHAT_SIGNER: ProfileRule(scope_required=True, scopes_allowed=True,
+                                            wildcard_kinds=frozenset({"chat"}),
+                                            publish_kinds=frozenset({"chat"}),
+                                            fixed_scopes=("chat:*",), fixed_publish=("chat",)),
 }
 
 _KEY_BYTES = 32
@@ -67,6 +83,7 @@ class KeyInfo:
     tenant_id: str
     route_profile: str
     scopes: tuple
+    publish: tuple
     label: Optional[str]
     is_active: bool
     fingerprint: str
@@ -87,6 +104,10 @@ def _scopes_of(row: TenantAPIKey) -> tuple:
     return tuple(s for s in (row.sign_scopes or "").split(",") if s)
 
 
+def _publish_of(row: TenantAPIKey) -> tuple:
+    return tuple(s for s in (row.publish_families or "").split(",") if s)
+
+
 class ServiceKeyService:
     """Creates, lists and deactivates route-profile keys in one database."""
 
@@ -98,7 +119,7 @@ class ServiceKeyService:
     def _info(self, row: TenantAPIKey) -> KeyInfo:
         rowid = self._rowid(row)
         return KeyInfo(rowid=rowid, tenant_id=row.tenant_id, route_profile=row.route_profile,
-                       scopes=_scopes_of(row), label=row.label, is_active=bool(row.is_active),
+                       scopes=_scopes_of(row), publish=_publish_of(row), label=row.label, is_active=bool(row.is_active),
                        fingerprint=fingerprint(row.api_key), length=len(row.api_key),
                        last_used_at=row.last_used_at)
 
@@ -117,35 +138,59 @@ class ServiceKeyService:
         return [self._info(r) for r in q.order_by(TenantAPIKey.created_at).all()]
 
     # -- validation --------------------------------------------------------
-    def _check(self, profile: str, tenant_id: str, scopes: Sequence[str]) -> ProfileRule:
+    def _check(self, profile: str, tenant_id: str, scopes: Sequence[str],
+               publish: Sequence[str] = ()) -> tuple:
+        """Validate a request; returns (scopes, publish) as they will be stored."""
         rule = SUPPORTED.get(profile)
         if rule is None:
             raise ServiceKeyError("profile_not_supported",
                                   f"profile {profile!r} is not created by this command "
                                   f"(supported: {', '.join(sorted(SUPPORTED))})")
+        if rule.fixed_scopes:
+            if scopes and sorted(scopes) != sorted(rule.fixed_scopes):
+                raise ServiceKeyError("scope_not_allowed",
+                                      f"profile {profile} has exactly the scope(s) {', '.join(rule.fixed_scopes)}")
+            scopes = rule.fixed_scopes
+        if rule.fixed_publish:
+            if publish and sorted(publish) != sorted(rule.fixed_publish):
+                raise ServiceKeyError("publish_not_allowed",
+                                      f"profile {profile} publishes exactly to {', '.join(rule.fixed_publish)}")
+            publish = rule.fixed_publish
         if rule.scope_required and not scopes:
             raise ServiceKeyError("scope_required", f"profile {profile} needs at least one --scope")
         if scopes and not rule.scopes_allowed:
             raise ServiceKeyError("scope_not_allowed", f"profile {profile} takes no --scope")
         for s in scopes:
-            if not s or "," in s or "*" in s or s != s.strip():
-                raise ServiceKeyError("invalid_scope", "a scope is one exact name without commas or wildcards")
+            if not s or "," in s or s != s.strip():
+                raise ServiceKeyError("invalid_scope", "a scope is one exact name without commas")
+            if "*" in s and scope_rules.wildcard_kind(s) not in rule.wildcard_kinds:
+                raise ServiceKeyError("invalid_scope",
+                                      "a scope is one exact name; a wildcard only as <kind>:* for a kind of this profile")
+            if "*" not in s and scope_rules.is_reserved(s) and scope_rules.reserved_owner(s) != profile:
+                raise ServiceKeyError("scope_reserved", f"scopes of kind {scope_rules.scope_kind(s)!r} belong to another profile")
+        for kind in publish:
+            if kind not in rule.publish_kinds:
+                raise ServiceKeyError("publish_not_allowed", f"profile {profile} may not publish to {kind!r}")
+            if f"{kind}:*" not in scopes:
+                raise ServiceKeyError("publish_without_scope", f"--publish {kind} needs --scope {kind}:*")
         if self._db.query(Tenant).filter(Tenant.id == tenant_id).one_or_none() is None:
             raise ServiceKeyError("tenant_unknown", f"tenant {tenant_id!r} does not exist on this instance")
-        return rule
+        return tuple(scopes), tuple(publish)
 
     def _active_row(self, value: str) -> Optional[TenantAPIKey]:
         return (self._db.query(TenantAPIKey)
                 .filter(TenantAPIKey.api_key == value, TenantAPIKey.is_active.is_(True)).one_or_none())
 
     @staticmethod
-    def _matches(row: TenantAPIKey, profile: str, tenant_id: str, scopes: Sequence[str]) -> bool:
+    def _matches(row: TenantAPIKey, profile: str, tenant_id: str, scopes: Sequence[str],
+                 publish: Sequence[str] = ()) -> bool:
         return (row.route_profile == profile and row.tenant_id == tenant_id
-                and sorted(_scopes_of(row)) == sorted(scopes))
+                and sorted(_scopes_of(row)) == sorted(scopes)
+                and sorted(_publish_of(row)) == sorted(publish))
 
     # -- writing -----------------------------------------------------------
     def create(self, *, profile: str, tenant_id: str, scopes: Iterable[str], label: str,
-               env_file: EnvFile, var: str, rotate: bool = False) -> Outcome:
+               env_file: EnvFile, var: str, rotate: bool = False, publish: Iterable[str] = ()) -> Outcome:
         """Make sure ``var`` in ``env_file`` holds an active key of this profile.
 
         unchanged: the file already holds an active key with exactly this
@@ -153,15 +198,14 @@ class ServiceKeyService:
         replaces the one in the file, the old one is deactivated. Anything
         else already in the variable is refused.
         """
-        scopes = tuple(scopes)
-        self._check(profile, tenant_id, scopes)
+        scopes, publish = self._check(profile, tenant_id, tuple(scopes), tuple(publish))
         if not label or not label.strip():
             raise ServiceKeyError("label_required", "--label names the service that uses the key")
 
         current = env_file.get(var)
         old_row = self._active_row(current) if current else None
         if current is not None:
-            if old_row is not None and self._matches(old_row, profile, tenant_id, scopes) and not rotate:
+            if old_row is not None and self._matches(old_row, profile, tenant_id, scopes, publish) and not rotate:
                 return Outcome("unchanged", self._info(old_row))
             if not rotate:
                 raise ServiceKeyError("var_in_use",
@@ -175,7 +219,8 @@ class ServiceKeyService:
         row = TenantAPIKey(api_key=value, tenant_id=tenant_id, label=label.strip(), is_active=True,
                            route_profile=profile,
                            sign_tenants=tenant_id if scopes else None,
-                           sign_scopes=",".join(scopes) if scopes else None)
+                           sign_scopes=",".join(scopes) if scopes else None,
+                           publish_families=",".join(publish) if publish else None)
         self._db.add(row)
         deactivated = None
         if rotate and old_row is not None:

@@ -1,6 +1,6 @@
 """#3319: an agent binds its own private file to a content post it writes.
 
-content-api (key flagged may_publish_to_post) has checked the agent's JWT and
+content-api (key with publish_families=content-post) has checked the agent's JWT and
 its write right on the post, then calls /grants/share from the agent's scope
 to exactly one content-post:N. Received files, encrypted files, human scopes
 and every other cross-family pair stay refused."""
@@ -38,7 +38,7 @@ def env(tmp_path):
     S = sessionmaker(bind=eng)
     s = S()
     s.add_all([TenantAPIKey(api_key=CONTENT, tenant_id="arkturian", label="content", is_active=True,
-                            sign_tenants="arkturian", may_publish_to_post=True),
+                            sign_tenants="arkturian", publish_families="content-post"),
                TenantAPIKey(api_key=CLOUD, tenant_id="arkturian", label="cloud", is_active=True,
                             sign_tenants="arkturian")])
     objs = {k: StorageObject(object_key=k, tenant_id=t, encrypted=(k == "enc"))
@@ -124,9 +124,12 @@ def test_object_of_other_tenant_is_404(env):
     assert POST not in _via(env, "foreign")
 
 
-def test_key_without_flag_stays_cross_family(env):
+def test_key_without_the_target_kind_gets_403(env):
+    # 6689/I2: a key without content-post in publish_families is refused as
+    # such (403), no longer as a malformed request (422 cross_family).
     r = _share(env, "own", key=CLOUD)
-    assert r.status_code == 422 and r.json()["detail"]["code"] == "cross_family"
+    assert r.status_code == 403 and r.json()["detail"]["code"] == "publish_not_allowed"
+    assert POST not in _via(env, "own")
 
 
 @pytest.mark.parametrize("src,dst", [

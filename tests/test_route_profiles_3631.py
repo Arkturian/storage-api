@@ -30,6 +30,7 @@ UNKNOWN = "k-unknown-3631"
 PROJECT = "k-project-3631"
 YOUTUBE = "k-youtube-3958"
 CLOUD = "k-cloud-node-4157"
+CHAT = "k-chat-signer-6689"
 CANVAS = "project-api:canvas"
 AGENT = "cloud-session:Goliath"
 OTHER = "cloud-session:Martin"
@@ -54,9 +55,11 @@ EXPECTED = {
     P.YOUTUBE_UPLOADER: {("POST", "/storage/upload"), ("GET", "/storage/list")},
     P.CLOUD_NODE: {("POST", "/storage/upload"), ("GET", "/storage/objects/1"), ("DELETE", "/storage/objects/1"),
                    ("GET", "/storage/media/1")},
+    P.CHAT_SIGNER: {("POST", "/storage/sign"), ("POST", "/storage/grants/share"),
+                    ("POST", "/storage/grants/unshare"), ("POST", "/storage/grants/drop")},
 }
 KEY_OF = {P.PORTAL_SIGNER: PORTAL, P.POST_SIGNER: POST, P.INGEST: INGEST, P.PROJECT_UPLOADER: PROJECT,
-          P.YOUTUBE_UPLOADER: YOUTUBE, P.CLOUD_NODE: CLOUD}
+          P.YOUTUBE_UPLOADER: YOUTUBE, P.CLOUD_NODE: CLOUD, P.CHAT_SIGNER: CHAT}
 
 
 def _all_endpoints():
@@ -95,7 +98,7 @@ def env(tmp_path, monkeypatch):
         TenantAPIKey(api_key=PORTAL, tenant_id="david", label="portal", is_active=True, sign_tenants="david",
                      route_profile=P.PORTAL_SIGNER, may_create_share_links=True),
         TenantAPIKey(api_key=POST, tenant_id="david", label="post", is_active=True, sign_tenants="david",
-                     is_service=True, may_publish_to_post=True, route_profile=P.POST_SIGNER),
+                     is_service=True, publish_families="content-post", route_profile=P.POST_SIGNER),
         TenantAPIKey(api_key=INGEST, tenant_id="david", label="ingest", is_active=True, route_profile=P.INGEST),
         TenantAPIKey(api_key=PROJECT, tenant_id="david", label="project-api", is_active=True,
                      sign_tenants="david", sign_scopes=CANVAS, route_profile=P.PROJECT_UPLOADER),
@@ -103,6 +106,9 @@ def env(tmp_path, monkeypatch):
                      route_profile=P.YOUTUBE_UPLOADER),
         TenantAPIKey(api_key=CLOUD, tenant_id="david", label="cloud-api studio", is_active=True,
                      route_profile=P.CLOUD_NODE),
+        TenantAPIKey(api_key=CHAT, tenant_id="david", label="content-api chat", is_active=True,
+                     sign_tenants="david", sign_scopes="chat:*", publish_families="chat",
+                     route_profile=P.CHAT_SIGNER),
         TenantAPIKey(api_key=UNKNOWN, tenant_id="david", label="x", is_active=True, sign_tenants="david",
                      route_profile="no-such-profile"),
     ])
