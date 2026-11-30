@@ -93,6 +93,6 @@ Ein Dienst, der die Anmeldung eines Menschen oder Agenten geprüft hat, bindet d
 
 **Rückweg:** Release zurück. Der vorige Stand liest `may_publish_to_post`, das unverändert gesetzt bleibt. Die neue Spalte ignoriert er. Bindungen an `chat:` bleiben in der Tabelle. Der `chat-signer`-Schlüssel kann sie danach nicht mehr signieren, weil der vorige Stand `chat:*` nicht kennt. Die Reservierung fällt dabei weg: Ein nicht eingegrenzter Signierschlüssel (cloud-api, comm-api) könnte `chat:` dann wieder signieren. Vor einem Rückweg, während der Chat schon live ist, deshalb den Chat-Schalter ausschalten.
 
-Zuletzt geprobt: noch nicht (wird mit dem Release von 6689/I2 nachgetragen).
+Zuletzt geprobt: 30.11.2026 auf arkserver. Zurück auf 9410fa8 um 17:56:46Z, Health grün 17:57:06Z; wieder vor auf bc6408f um 17:57:13Z, Health grün 17:57:18Z. Danach war die Reservierung wieder aktiv (cloud-api-Signierschlüssel auf `chat:` 403 `scope_reserved`).
 
 **Grenzen:** `/kg/search` beachtet keine Bindungen. Anhänge über Instanzgrenzen gehen nur über die Brücke (Projekt 37, Stufe B).
