@@ -1,0 +1,17 @@
+[Unit]
+Description=Celery Worker for Storage API
+After=network.target redis-server.service
+
+[Service]
+Type=simple
+User=gsgbot
+Group=gsgbot
+WorkingDirectory=/var/www/storage-api
+Environment=PYTHONPATH=/var/www/storage-api
+Environment=PATH=/var/www/storage-api/venv/bin:/usr/local/bin:/usr/bin
+ExecStart=/var/www/storage-api/venv/bin/celery -A celery_app worker --loglevel=info --concurrency=2 -Q celery,ai_analysis,transcoding
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

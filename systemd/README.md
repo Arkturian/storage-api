@@ -24,3 +24,22 @@ from cron (`/etc/cron.d/storage-ttl-cleanup`) and their own units
 gets a new beat unit with the broker from `secrets.env` and
 `User=storageworker`; the old unit is in git history and in
 `/root/backups/4426-celery-beat-20261130T084201Z/`.
+
+## oneal (aiserver)
+
+`oneal/celery-worker.service` mirrors `/etc/systemd/system/celery-worker.service`
+on oneal (30.11.2026, #4157). It consumes `celery,ai_analysis,transcoding`
+only. With `embeddings` in `-Q` the prefork pool deadlocked: `vector_store.py`
+creates the Chroma client at import in the parent, the forked children inherit
+held locks (same cause as on arkserver, where embeddings run in a separate
+`--pool=solo` worker). Since 26.11. 05:52Z one `generate_embedding` task held
+both pool processes, so the whole worker stood still.
+
+oneal has no embeddings worker on purpose (Cloud, 30.11.): embeddings and
+style search there are meant to be switched off. Tasks routed to the
+`embeddings` queue stay in Redis unprocessed. If oneal ever needs embeddings,
+add a separate worker with `--pool=solo -Q embeddings`, never put the queue
+back into this prefork worker.
+
+Backup of the previous unit on oneal:
+`/root/backups/oneal-celery-worker-20261130T105743Z/`.
