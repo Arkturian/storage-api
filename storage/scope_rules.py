@@ -7,8 +7,8 @@ scripts/service_keys.py read the same answer:
   An entry is an exact scope (``project-api:canvas``) or a whole kind
   (``chat:*``). Every other wildcard form matches nothing, so a mistyped
   restriction fails closed.
-* **Reserved kinds.** ``chat:`` and ``aufgabe:`` belong to one route profile
-  each. Only a key with that profile may sign or manage bindings there;
+* **Reserved kinds.** ``chat:`` (6689/I2) and ``aufgabe:`` (6725/I2) belong
+  to one route profile each. Only a key with that profile may sign or manage bindings there;
   every other key gets 403 ``scope_reserved``, also a key whose
   ``sign_scopes`` is not narrowed at all (cloud-api, comm-api).
 * **The publish step.** A service that has checked a person's or an agent's
@@ -34,11 +34,13 @@ _PERSON_OR_AGENT_SOURCES = _AGENT_SOURCES + ("cloud-user:",)
 PUBLISH_SOURCES = {
     "content-post": _AGENT_SOURCES,
     "chat": _PERSON_OR_AGENT_SOURCES,
+    "aufgabe": _PERSON_OR_AGENT_SOURCES,
 }
 
 # Kind -> the only route profile that may sign or manage bindings of it.
 RESERVED_KINDS = {
     "chat": route_profiles.CHAT_SIGNER,
+    "aufgabe": route_profiles.PROJECT_UPLOADER,
 }
 
 
@@ -97,6 +99,17 @@ def publish_source_ok(src: str, target: str) -> bool:
     """Is `src` a scope a file may be published from to this target's kind?"""
     sources = PUBLISH_SOURCES.get(scope_kind(target))
     return bool(sources) and src.startswith(sources)
+
+
+def is_publish_grant(row, scope: str, granted_via: str) -> bool:
+    """Was this binding of `scope` made by the publish step for a kind this key
+    publishes to? Inside a reserved kind only the publish step of the owning
+    key binds a foreign file, so a share-ro: from a person or agent is one."""
+    if scope_kind(scope) not in publish_families(row):
+        return False
+    via = granted_via or ""
+    prefix = "share-ro:"
+    return via.startswith(prefix) and publish_source_ok(via[len(prefix):], scope)
 
 
 def is_publish(row, src: str, dsts) -> bool:

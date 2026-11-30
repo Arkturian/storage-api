@@ -8,12 +8,12 @@ Ein Dienst einer Instanz, etwa die project-api, braucht einen Schlüssel der sto
 
 | Profil | Was der Schlüssel darf | `--scope` |
 |---|---|---|
-| `project-uploader` | private Uploads (auch `PUT /storage/upload-stream`), an eigene Scopes oder Agenten-Scopes binden, eigene Dateien signieren | Pflicht, ein oder mehrere exakte Scopes, z. B. `project-api:canvas` |
+| `project-uploader` | private Uploads (auch `PUT /storage/upload-stream`), an eigene Scopes oder Agenten-Scopes binden, eigene Dateien signieren. Mit `aufgabe:*` und `--publish aufgabe` (6725/I2) zusätzlich Anhänge an Aufgaben: Bindungsschritt an genau ein `aufgabe:<id>`, lösen, entfernen und genau diese Dateien signieren | Pflicht, ein oder mehrere exakte Scopes, z. B. `project-api:canvas`; dazu optional `aufgabe:*` |
 | `youtube-uploader` | private Uploads für die youtube-api | keiner |
 | `ingest` | private Uploads an Agenten- und Comm-Scopes | keiner |
 | `chat-signer` | Anhänge im Chat (content-api, 6689/I2): eigene Datei eines Menschen oder Agenten an genau einen `chat:<kanal-id>` binden, wieder lösen, alle Bindungen eines Kanals entfernen, `chat:` als einziger Schlüssel signieren | keiner nötig; der Befehl setzt fest `chat:*` und `--publish chat` |
 
-Ein Scope ist ein genauer Name oder `<art>:*` für eine Art, die dem Profil gehört (heute nur `chat:*` bei `chat-signer`). Andere Platzhalter lehnt der Befehl mit `invalid_scope` ab. `--publish <art>` trägt die Ziel-Art des Bindungsschritts am Schlüssel ein (Spalte `publish_families`).
+Ein Scope ist ein genauer Name oder `<art>:*` für eine Art, die dem Profil gehört (heute `chat:*` bei `chat-signer` und `aufgabe:*` bei `project-uploader`). Andere Platzhalter lehnt der Befehl mit `invalid_scope` ab. `--publish <art>` trägt die Ziel-Art des Bindungsschritts am Schlüssel ein (Spalte `publish_families`).
 
 Andere Profile (`portal-signer`, `post-signer`, `cloud-node`) brauchen zusätzliche Rechte (`may_*`, `is_service`). Sie legt der Befehl nicht an, sie bleiben Sache des Betreibers.
 
@@ -72,7 +72,7 @@ Ein Dienst, der die Anmeldung eines Menschen oder Agenten geprüft hat, bindet d
 
 - `from_scope` ist der Scope der Quelle, oder bei Menschen `from_person` mit der kanonischen Mail. Die storage-api macht daraus `cloud-user:<storage-benutzer-id>`.
 - `to_scopes` ist genau ein Ziel.
-- Welche Ziel-Arten ein Schlüssel binden darf, steht in `tenant_api_keys.publish_families`, heute `content-post` und `chat`. Die erlaubten Quellen je Art stehen in `storage/scope_rules.py`.
+- Welche Ziel-Arten ein Schlüssel binden darf, steht in `tenant_api_keys.publish_families`, heute `content-post`, `chat` und `aufgabe`. Die erlaubten Quellen je Art stehen in `storage/scope_rules.py`.
 - Die Bindung ist immer nur lesend. Die Antwort nennt `from_scope` und `file` (Name, Typ, Größe).
 - Abgelehnt mit 403:
   - fehlende Ziel-Art (`publish_not_allowed`);
@@ -80,7 +80,11 @@ Ein Dienst, der die Anmeldung eines Menschen oder Agenten geprüft hat, bindet d
   - eine verschlüsselte Datei (`encrypted_publish_not_allowed`);
   - eine nicht gebundene Quelle oder unbekannte Mail (`not_granted`).
 
-**Reservierte Arten:** `chat:` gehört dem Profil `chat-signer`. Jeder andere Schlüssel bekommt 403 `scope_reserved` bei sign, share, unshare, move, lookup, drop und bei `/storage/objects/{id}/grants`, auch ein Schlüssel ohne Eingrenzung. Beim Hochladen nimmt kein Weg einen reservierten `grant_scope` an.
+**Reservierte Arten:** `chat:` gehört dem Profil `chat-signer`, `aufgabe:` dem Profil `project-uploader` (6725/I2). Ein project-uploader-Schlüssel ohne `aufgabe:*` (etwa der der story-api) erreicht `aufgabe:` trotzdem nicht. Jeder andere Schlüssel bekommt 403 `scope_reserved` bei sign, share, unshare, move, lookup, drop und bei `/storage/objects/{id}/grants`, auch ein Schlüssel ohne Eingrenzung. Beim Hochladen nimmt kein Weg einen reservierten `grant_scope` an.
+
+**own_only bei project-uploader:** Ein project-uploader-Schlüssel signiert nur Dateien seines eigenen Maschinenkontos. Ausnahme seit 6725/I2: eine fremde Datei unter `aufgabe:<id>`, die sein eigener Bindungsschritt dort gebunden hat (`share-ro:` von einer Person oder einem Agenten). Auf `project-api:canvas` gilt own_only unverändert. Eigene Uploads bindet die project-api nach dem Hochladen über `POST /storage/objects/{id}/grants` an eine Aufgabe, nicht über `grant_scope`.
+
+Projekt 43 schreibt `cloud-user:<sub_uuid>`. Gemeint ist `cloud-user:<storage-benutzer-id>`, also die Nummer aus der users-Tabelle der storage-api. Die project-api nennt Menschen deshalb über `from_person` mit ihrer Mail.
 
 **Lösen:**
 - Einzeln über `POST /storage/grants/unshare {tenant, object_id, from_scope, scopes}`.
@@ -91,7 +95,7 @@ Ein Dienst, der die Anmeldung eines Menschen oder Agenten geprüft hat, bindet d
 
 **Prüfen:** `tests/test_publish_chat_6689.py` und `tests/test_service_keys_chat_6689.py`, live wie im Paket 6689/I2 gemeldet.
 
-**Rückweg:** Release zurück. Der vorige Stand liest `may_publish_to_post`, das unverändert gesetzt bleibt. Die neue Spalte ignoriert er. Bindungen an `chat:` bleiben in der Tabelle. Der `chat-signer`-Schlüssel kann sie danach nicht mehr signieren, weil der vorige Stand `chat:*` nicht kennt. Die Reservierung fällt dabei weg: Ein nicht eingegrenzter Signierschlüssel (cloud-api, comm-api) könnte `chat:` dann wieder signieren. Vor einem Rückweg, während der Chat schon live ist, deshalb den Chat-Schalter ausschalten.
+**Rückweg:** Release zurück. Der vorige Stand liest `may_publish_to_post`, das unverändert gesetzt bleibt. Die neue Spalte ignoriert er. Bindungen an `chat:` bleiben in der Tabelle. Der `chat-signer`-Schlüssel kann sie danach nicht mehr signieren, weil der vorige Stand `chat:*` nicht kennt. Die Reservierung fällt dabei weg: Ein nicht eingegrenzter Signierschlüssel (cloud-api, comm-api) könnte `chat:` dann wieder signieren. Vor einem Rückweg, während der Chat schon live ist, deshalb den Chat-Schalter ausschalten. Dasselbe gilt für `aufgabe:` beim Rückweg hinter 6725/I2: Vorher die Anhänge an Aufgaben in der project-api abschalten.
 
 Zuletzt geprobt: 30.11.2026 auf arkserver. Zurück auf 9410fa8 um 17:56:46Z, Health grün 17:57:06Z; wieder vor auf bc6408f um 17:57:13Z, Health grün 17:57:18Z. Danach war die Reservierung wieder aktiv (cloud-api-Signierschlüssel auf `chat:` 403 `scope_reserved`).
 

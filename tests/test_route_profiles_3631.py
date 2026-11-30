@@ -51,6 +51,8 @@ EXPECTED = {
     P.PROJECT_UPLOADER: {
         ("POST", "/storage/upload"), ("PUT", "/storage/upload-stream"), ("POST", "/storage/sign"),
         ("POST", "/storage/objects/1/grants"), ("DELETE", "/storage/objects/1/grants"),
+        # 6725/I2: task attachments (publish step, unbind, drop; narrowed to its own scopes)
+        ("POST", "/storage/grants/share"), ("POST", "/storage/grants/unshare"), ("POST", "/storage/grants/drop"),
     },
     P.YOUTUBE_UPLOADER: {("POST", "/storage/upload"), ("GET", "/storage/list")},
     P.CLOUD_NODE: {("POST", "/storage/upload"), ("GET", "/storage/objects/1"), ("DELETE", "/storage/objects/1"),
