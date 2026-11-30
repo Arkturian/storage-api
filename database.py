@@ -83,7 +83,7 @@ _TENANT_KEY_COLUMNS = (
     ("may_set_owner", "BOOLEAN DEFAULT 0"),
     ("may_assert_scope", "BOOLEAN DEFAULT 0"),
     ("may_sign_encrypted", "BOOLEAN DEFAULT 0"),
-    ("may_publish_to_post", "BOOLEAN DEFAULT 0"),
+    ("publish_families", "VARCHAR(200)"),
     ("may_create_share_links", "BOOLEAN DEFAULT 0"),
     ("may_sign_intern", "BOOLEAN DEFAULT 0"),
     ("may_assert_origin", "BOOLEAN DEFAULT 0"),
@@ -105,6 +105,13 @@ def migrate_tenant_api_keys(conn) -> None:
         if name not in cols:
             conn.execute(text(f"ALTER TABLE tenant_api_keys ADD COLUMN {name} {ddl}"))
             print(f"✅ migration: added tenant_api_keys.{name}")
+            if name == "publish_families" and "may_publish_to_post" in cols:
+                # 6689/I2: carry the #3319 flag over once, when the new column
+                # is born. may_publish_to_post itself stays untouched, so the
+                # previous release still finds it after a rollback.
+                n = conn.execute(text("UPDATE tenant_api_keys SET publish_families = 'content-post' "
+                                      "WHERE may_publish_to_post = 1")).rowcount
+                print(f"✅ migration: publish_families=content-post for {n} key(s) with may_publish_to_post")
 
 
 async def connect_db():

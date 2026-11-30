@@ -103,10 +103,18 @@ def test_on_behalf_of_abgewiesen(env):
     assert _share(c, mine, h={"X-On-Behalf-Of": "x@y.z"}).status_code == 400
 
 
-@pytest.mark.parametrize("dst", [("content-post:1",), (), tuple(f"cloud-session:a{i}" for i in range(20)), ("kaputt",)])
+@pytest.mark.parametrize("dst", [(), tuple(f"cloud-session:a{i}" for i in range(20)), ("kaputt",)])
 def test_ziele_werden_geprueft(env, dst):
     c, S, (mine, _) = env
     assert _share(c, mine, dst=dst).status_code == 422
+    assert _scopes(S, mine) == [A]
+
+
+def test_beitrag_ohne_ziel_art_am_schluessel_ist_403(env):
+    # 6689/I2: ohne content-post in publish_families 403 publish_not_allowed (vorher 422).
+    c, S, (mine, _) = env
+    r = _share(c, mine, dst=("content-post:1",))
+    assert r.status_code == 403 and r.json()["detail"]["code"] == "publish_not_allowed"
     assert _scopes(S, mine) == [A]
 
 

@@ -8458,10 +8458,29 @@ def _key_sign_scopes(row) -> Optional[set]:
     Only NULL means "not narrowed". Any set value narrows, and a blank or
     comma-only value narrows to nothing: a mistyped restriction fails closed
     instead of silently becoming tenant-wide (review Post 5764)."""
-    raw = getattr(row, "sign_scopes", None) if row is not None else None
-    if raw is None:
-        return None
-    return {s.strip() for s in str(raw).split(",") if s.strip()}
+    from storage import scope_rules
+    entries = scope_rules.parse_sign_scopes(getattr(row, "sign_scopes", None) if row is not None else None)
+    return None if entries is None else set(entries)
+
+
+def _refuse_reserved_scope(row, *scopes: str) -> None:
+    """6689/I2: chat: (and later aufgabe:) belong to one route profile each.
+    Every other key gets 403, also one whose sign_scopes is not narrowed."""
+    from storage import scope_rules
+    for scope in scopes:
+        if not scope_rules.key_may_use(row, scope):
+            raise HTTPException(status_code=403, detail={"error": f"scopes of kind {scope_rules.scope_kind(scope)!r} are reserved for another key", "code": "scope_reserved"})
+
+
+def _refuse_scope_outside_key(row, *scopes: str) -> None:
+    """A narrowed key manages bindings only inside its own sign_scopes."""
+    from storage import scope_rules
+    allowed = _key_sign_scopes(row)
+    if allowed is None:
+        return
+    for scope in scopes:
+        if not scope_rules.sign_scope_matches(scope, allowed):
+            raise HTTPException(status_code=403, detail={"error": "this key is limited to its own scopes", "code": "grant_management_not_allowed"})
 
 
 def _refuse_scoped_key_for_grant_management(row) -> None:
@@ -8546,6 +8565,7 @@ def create_media_grant(
     obj = _grant_object(object_id, db)
     via = _require_grant_authority(obj, current_user, request, db)
     _check_project_grant_scope(request, db, scope)
+    _refuse_reserved_scope(_presented_tenant_key(request, db), scope)
     existing = db.query(MediaGrant).filter(MediaGrant.object_id == obj.id, MediaGrant.scope == scope).first()
     if existing:
         return {"object_id": obj.id, "scope": scope, "created": False}
@@ -8588,6 +8608,7 @@ def delete_media_grant(
     obj = _grant_object(object_id, db)
     via = _require_grant_authority(obj, current_user, request, db)
     _check_project_grant_scope(request, db, scope)
+    _refuse_reserved_scope(_presented_tenant_key(request, db), scope)
     n = db.query(MediaGrant).filter(MediaGrant.object_id == obj.id, MediaGrant.scope == scope).delete()
     db.commit()
     print(f"🔗 ungrant object={obj.id} scope={scope} by_user={current_user.id} via={via} removed={n}", flush=True)
@@ -8611,6 +8632,7 @@ def sign_media_links(
     from datetime import timezone
     from models import MediaGrant
     from storage import route_profiles as _route_profiles
+    from storage import scope_rules as _scope_rules
     from storage import signing as _signing
 
     if request.headers.get("X-On-Behalf-Of"):
@@ -8623,8 +8645,9 @@ def sign_media_links(
     if not row or payload.tenant not in tenants:
         raise HTTPException(status_code=403, detail={"error": "this key may not sign for this tenant", "code": "sign_not_allowed"})
     scope = _validate_scope(payload.scope)
+    _refuse_reserved_scope(row, scope)
     allowed = _key_sign_scopes(row)
-    if allowed is not None and scope not in allowed:
+    if allowed is not None and not _scope_rules.sign_scope_matches(scope, allowed):
         raise HTTPException(status_code=403, detail={"error": "this key may not sign this scope", "code": "scope_not_allowed"})
     if not (1 <= payload.ttl <= _signing.MAX_TTL_SECONDS):
         raise HTTPException(status_code=422, detail={"error": f"ttl must be 1..{_signing.MAX_TTL_SECONDS}", "code": "invalid_ttl"})
@@ -8750,6 +8773,11 @@ def _check_upload_scope(scope: Optional[str]) -> Optional[str]:
     scopes = list(dict.fromkeys(_validate_scope(part) for part in str(scope).split(",") if part.strip()))
     if not scopes:
         return None
+    # 6689/I2: a reserved kind (chat:) is bound only through the publish step
+    # of its own key, never as a side effect of an upload.
+    from storage import scope_rules
+    if any(scope_rules.is_reserved(s) for s in scopes):
+        raise HTTPException(status_code=403, detail={"error": "this scope kind is bound only through /grants/share", "code": "scope_reserved"})
     if len(scopes) > _MAX_UPLOAD_SCOPES:
         raise HTTPException(status_code=422, detail={"error": f"at most {_MAX_UPLOAD_SCOPES} scopes", "code": "too_many_scopes"})
     return ",".join(scopes)
@@ -8830,6 +8858,10 @@ def move_media_grants(
     _refuse_scoped_key_for_grant_management(row)
     src = _validate_scope(payload.from_scope)
     dst = _validate_scope(payload.to_scope)
+    from storage import scope_rules
+    if scope_rules.is_reserved(src) or scope_rules.is_reserved(dst):
+        # A channel or task id never changes; nobody re-labels its bindings.
+        raise HTTPException(status_code=403, detail={"error": "bindings of a reserved scope kind are not moved", "code": "scope_reserved"})
     if src == dst:
         raise HTTPException(status_code=422, detail={"error": "from_scope equals to_scope", "code": "same_scope"})
     if _scope_family(src) != _scope_family(dst):
@@ -8892,7 +8924,11 @@ def _shared_by(via: Optional[str]) -> Optional[str]:
 class GrantShareRequest(BaseModel):
     tenant: str
     object_id: int
-    from_scope: str
+    # One of the two. from_person (publish step only, 6689/I2): the person's
+    # canonical e-mail as the caller verified it; storage-api turns it into
+    # that person's scope cloud-user:<storage user id>.
+    from_scope: Optional[str] = None
+    from_person: Optional[str] = None
     to_scopes: List[str]
     # False: the recipients may read but not pass the object on (cloud-api
     # sets this for recipients outside the sender's tenant, Post 5721).
@@ -8921,35 +8957,19 @@ def _share_grants(db: Session, obj, src: str, dsts: List[str], user_id, reshare:
     return new
 
 
-_AGENT_SCOPE_PREFIXES = ("cloud-session:", "cloud-session-x:")
-_POST_SCOPE_PREFIX = "content-post:"
-
-
-def _is_post_publish(row, src: str, dsts: List[str]) -> bool:
-    """#3319: the one cross-family step. An agent's scope hands one of its own
-    files to exactly one content post. Only a key flagged may_publish_to_post
-    (content-api, which checked the agent's JWT and its write right on the
-    post) may ask for it; cloud-user:* (humans) is not an agent scope."""
-    return (
-        bool(getattr(row, "may_publish_to_post", False))
-        and src.startswith(_AGENT_SCOPE_PREFIXES)
-        and len(dsts) == 1
-        and dsts[0].startswith(_POST_SCOPE_PREFIX)
-    )
-
-
-def _check_post_publish(db: Session, obj, src: str) -> None:
-    """Only the agent's own file, never one it merely received, and never an
-    encrypted one (the post's signing key could not serve it anyway)."""
+def _check_publish(db: Session, obj, src: str) -> None:
+    """The publish step (#3319, generalised in 6689/I2) takes only the
+    source's own file, never one it merely received, and never an encrypted
+    one (the target's signing key could not serve it anyway)."""
     from models import MediaGrant
 
     if getattr(obj, "encrypted", False):
-        raise HTTPException(status_code=403, detail={"error": "encrypted objects cannot be bound to a post", "code": "encrypted_publish_not_allowed"})
+        raise HTTPException(status_code=403, detail={"error": "encrypted objects cannot be published", "code": "encrypted_publish_not_allowed"})
     g = db.query(MediaGrant.granted_via).filter(MediaGrant.object_id == obj.id, MediaGrant.scope == src).first()
     if g is None:
         raise HTTPException(status_code=403, detail={"error": "from_scope is not bound to this object", "code": "not_granted"})
     if (g[0] or "").startswith((_SHARE_VIA, _SHARE_RO_VIA)):
-        raise HTTPException(status_code=403, detail={"error": "only the agent's own files may be bound to a post, not files shared with it", "code": "not_own_file"})
+        raise HTTPException(status_code=403, detail={"error": "only the source's own files may be published, not files shared with it", "code": "not_own_file"})
 
 
 @router.post("/grants/share")
@@ -8966,45 +8986,90 @@ def share_media_grants(
     the agent behind `from_scope` asked for this and that every target is
     an active agent of the same tenant. It only adds bindings, and only
     when `from_scope` is already bound, so it grants less than /move can.
-    One cross-family step exists: agent scope -> one content-post (#3319,
-    see _is_post_publish); it is always read-only.
+
+    One cross-family step exists, the publish step (#3319, 6689/I2): a
+    person's or an agent's own file goes to exactly one target whose kind
+    the key lists in publish_families (content-post, chat). The caller has
+    checked the source's identity and its right on the target. It is always
+    read-only. A key narrowed by sign_scopes may use the publish step only,
+    and only into its own scopes.
     """
+    from storage import scope_rules
+
     if request.headers.get("X-On-Behalf-Of"):
         raise HTTPException(status_code=400, detail={"error": "sharing grants is the service's own act; drop X-On-Behalf-Of", "code": "on_behalf_not_allowed"})
     row = _presented_tenant_key(request, db)
     tenants = {t.strip() for t in ((row.sign_tenants if row else None) or "").split(",") if t.strip()}
     if not row or payload.tenant not in tenants:
         raise HTTPException(status_code=403, detail={"error": "this key may not manage grants for this tenant", "code": "sign_not_allowed"})
-    _refuse_scoped_key_for_grant_management(row)
-    src = _validate_scope(payload.from_scope)
+    if (payload.from_scope is None) == (payload.from_person is None):
+        raise HTTPException(status_code=422, detail={"error": "give exactly one of from_scope and from_person", "code": "invalid_source"})
     dsts = list(dict.fromkeys(_validate_scope(d) for d in payload.to_scopes))
     if not (1 <= len(dsts) <= _SHARE_MAX_TARGETS):
         raise HTTPException(status_code=422, detail={"error": f"1..{_SHARE_MAX_TARGETS} to_scopes", "code": "invalid_targets"})
-    publish = _is_post_publish(row, src, dsts)
-    if not publish and any(_scope_family(d) != _scope_family(src) for d in dsts):
-        raise HTTPException(status_code=422, detail={"error": "scopes must belong to the same family", "code": "cross_family"})
+    if payload.from_person is not None:
+        src = _person_scope(db, payload.from_person)
+        if not scope_rules.is_publish(row, src, dsts):
+            raise HTTPException(status_code=422, detail={"error": "from_person is only for the publish step", "code": "invalid_source"})
+    else:
+        src = _validate_scope(payload.from_scope)
+    publish = scope_rules.is_publish(row, src, dsts)
+    if publish:
+        _refuse_scope_outside_key(row, dsts[0])
+        _refuse_reserved_scope(row, dsts[0])
+    else:
+        _refuse_scoped_key_for_grant_management(row)
+        if any(scope_rules.is_reserved(d) for d in [src, *dsts]):
+            # Inside a reserved kind only the publish step binds; a channel
+            # never passes a file on to another channel.
+            raise HTTPException(status_code=403, detail={"error": "a reserved scope kind is bound only through the publish step", "code": "scope_reserved"})
+        if any(_scope_family(d) != _scope_family(src) for d in dsts):
+            if len(dsts) == 1 and scope_rules.publish_source_ok(src, dsts[0]):
+                raise HTTPException(status_code=403, detail={"error": f"this key may not publish to {scope_rules.scope_kind(dsts[0])!r}", "code": "publish_not_allowed"})
+            raise HTTPException(status_code=422, detail={"error": "scopes must belong to the same family", "code": "cross_family"})
     obj = db.query(StorageObject).filter(StorageObject.id == payload.object_id).first()
     if obj is None or getattr(obj, "tombstoned_at", None) is not None or obj.tenant_id != payload.tenant:
         raise HTTPException(status_code=404, detail={"error": "object not found", "code": "not_found"})
     reshare = payload.reshare
     if publish:
-        _check_post_publish(db, obj, src)
-        reshare = False  # a post never passes the file on
+        _check_publish(db, obj, src)
+        reshare = False  # a post or a channel never passes the file on
     new = _share_grants(db, obj, src, [d for d in dsts if d != src], current_user.id, reshare)
     print(f"🔗 grants share key={row.label or row.tenant_id} object={obj.id} {src} -> {','.join(new) or '-'} reshare={reshare}{' publish' if publish else ''}", flush=True)
-    return {"object_id": obj.id, "from_scope": src, "shared": new,
-            "already": [d for d in dsts if d not in new]}
+    out = {"object_id": obj.id, "from_scope": src, "shared": new,
+           "already": [d for d in dsts if d not in new]}
+    if publish:
+        # The target shows the attachment; the publishing key may sign it there.
+        out["file"] = {"filename": obj.original_filename, "mime_type": obj.mime_type,
+                       "size_bytes": obj.file_size_bytes}
+    return out
 
 
-def _grant_gate(request: Request, db: Session, tenant: str):
-    """Gate of /grants/move and /grants/share: key with `tenant` in sign_tenants, no X-On-Behalf-Of."""
+def _person_scope(db: Session, email: str) -> str:
+    """cloud-user:<id> of the storage principal with exactly this e-mail.
+
+    Principals are stored lower-case (/principals/ensure). Unknown address:
+    the same 403 as an unbound source, so this is no address oracle."""
+    addr = (email or "").strip().lower()
+    user = db.query(User).filter(User.email == addr).first() if addr and "@" in addr else None
+    if user is None:
+        raise HTTPException(status_code=403, detail={"error": "from_scope is not bound to this object", "code": "not_granted"})
+    return f"cloud-user:{int(user.id)}"
+
+
+def _grant_gate(request: Request, db: Session, tenant: str, allow_scoped: bool = False):
+    """Gate of the grant routes: key with `tenant` in sign_tenants, no X-On-Behalf-Of.
+
+    allow_scoped: a key narrowed by sign_scopes passes too; the route must then
+    keep it inside its own scopes (_refuse_scope_outside_key)."""
     if request.headers.get("X-On-Behalf-Of"):
         raise HTTPException(status_code=400, detail={"error": "managing grants is the service's own act; drop X-On-Behalf-Of", "code": "on_behalf_not_allowed"})
     row = _presented_tenant_key(request, db)
     tenants = {t.strip() for t in ((row.sign_tenants if row else None) or "").split(",") if t.strip()}
     if not row or tenant not in tenants:
         raise HTTPException(status_code=403, detail={"error": "this key may not manage grants for this tenant", "code": "sign_not_allowed"})
-    _refuse_scoped_key_for_grant_management(row)
+    if not allow_scoped:
+        _refuse_scoped_key_for_grant_management(row)
     return row
 
 
@@ -9030,11 +9095,15 @@ def unshare_media_grants(
     """
     from models import MediaGrant
 
-    row = _grant_gate(request, db, payload.tenant)
+    row = _grant_gate(request, db, payload.tenant, allow_scoped=True)
     src = _validate_scope(payload.from_scope)
     targets = list(dict.fromkeys(_validate_scope(d) for d in payload.scopes))
     if not (1 <= len(targets) <= _SHARE_MAX_TARGETS):
         raise HTTPException(status_code=422, detail={"error": f"1..{_SHARE_MAX_TARGETS} scopes", "code": "invalid_targets"})
+    # 6689/I2: a narrowed key (chat-signer) unbinds only inside its own scopes,
+    # e.g. one attachment of a deleted message.
+    _refuse_scope_outside_key(row, *targets)
+    _refuse_reserved_scope(row, src, *targets)
     obj = db.query(StorageObject).filter(StorageObject.id == payload.object_id).first()
     if obj is None or getattr(obj, "tombstoned_at", None) is not None or obj.tenant_id != payload.tenant:
         raise HTTPException(status_code=404, detail={"error": "object not found", "code": "not_found"})
@@ -9082,8 +9151,9 @@ def lookup_media_grants(
     """
     from models import MediaGrant
 
-    _grant_gate(request, db, payload.tenant)
+    row = _grant_gate(request, db, payload.tenant)
     scope = _validate_scope(payload.scope)
+    _refuse_reserved_scope(row, scope)
     ids = list(dict.fromkeys(int(i) for i in payload.object_ids))
     if not (1 <= len(ids) <= 200):
         raise HTTPException(status_code=422, detail={"error": "1..200 object_ids", "code": "invalid_ids"})
@@ -9108,3 +9178,38 @@ def lookup_media_grants(
             "shared_with": sorted(x.scope for x in rows if x.object_id == oid and _shared_by(x.granted_via) == scope),
         })
     return {"scope": scope, "items": items}
+
+
+class GrantDropRequest(BaseModel):
+    tenant: str
+    scope: str
+
+
+@router.post("/grants/drop")
+def drop_media_grants(
+    payload: GrantDropRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Remove every binding of one scope at once (6689/I2: a deleted channel).
+
+    Same gate as /grants/move: a key whose sign_tenants lists `tenant`, no
+    X-On-Behalf-Of. A narrowed key (chat-signer) drops only inside its own
+    scopes; a reserved kind only its own key. Touches objects of `tenant`
+    only. The files stay with their owners; only this scope loses them.
+    Exactly this scope: what other scopes shared onward stays.
+    """
+    from models import MediaGrant
+
+    row = _grant_gate(request, db, payload.tenant, allow_scoped=True)
+    scope = _validate_scope(payload.scope)
+    _refuse_scope_outside_key(row, scope)
+    _refuse_reserved_scope(row, scope)
+    tenant_objects = db.query(StorageObject.id).filter(StorageObject.tenant_id == payload.tenant)
+    n = (db.query(MediaGrant)
+         .filter(MediaGrant.scope == scope, MediaGrant.object_id.in_(tenant_objects.scalar_subquery()))
+         .delete(synchronize_session=False))
+    db.commit()
+    print(f"🔗 grants drop key={row.label or row.tenant_id} tenant={payload.tenant} scope={scope} dropped={n}", flush=True)
+    return {"scope": scope, "dropped": n}

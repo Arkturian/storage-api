@@ -73,8 +73,11 @@ class TenantAPIKey(Base):
     # #3230: may mint signed links for encrypted objects (cloud-api's signing
     # key). Other signing keys keep signing everything else. Set by ops only.
     may_sign_encrypted = Column(Boolean, default=False, nullable=True)
-    # #3319: may bind an agent's own file to one content post via /grants/share
-    may_publish_to_post = Column(Boolean, default=False, nullable=True)
+    # 6689/I2: target kinds this key may publish an own file to via
+    # /grants/share, comma list (content-post, chat). Replaces the #3319 flag
+    # may_publish_to_post; the migration copies that flag once and leaves the
+    # old column in place for the previous release (storage/scope_rules.py).
+    publish_families = Column(String(200), nullable=True)
     # #3329: may create share links for an agent's own file (cloud-api)
     may_create_share_links = Column(Boolean, default=False, nullable=True)
     # #3329: may sign personal/intern objects without a grant (cloud-api, which
