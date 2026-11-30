@@ -51,7 +51,10 @@ class ProfileRule:
 
 
 SUPPORTED = {
-    route_profiles.PROJECT_UPLOADER: ProfileRule(scope_required=True, scopes_allowed=True),
+    # 6725/I2: optionally aufgabe:* with --publish aufgabe for task attachments.
+    route_profiles.PROJECT_UPLOADER: ProfileRule(scope_required=True, scopes_allowed=True,
+                                                 wildcard_kinds=frozenset({"aufgabe"}),
+                                                 publish_kinds=frozenset({"aufgabe"})),
     route_profiles.YOUTUBE_UPLOADER: ProfileRule(scope_required=False, scopes_allowed=False),
     route_profiles.INGEST: ProfileRule(scope_required=False, scopes_allowed=False),
     # 6689/I2: content-api publishes chat attachments and is their only signer.

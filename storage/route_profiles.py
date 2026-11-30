@@ -11,7 +11,10 @@ Who holds which profile (read from the callers' code, 21.11.2026):
   ingest         comm-api, incoming attachments
   project-uploader  project-api, attachments in the Project Canvas (23.11.2026):
                  stores private files as its own machine account, binds them to
-                 the project's agents and signs them for the Canvas, own objects only
+                 the project's agents and signs them for the Canvas, own objects only.
+                 With aufgabe:* and publish_families=aufgabe (6725/I2) it also
+                 publishes a person's or agent's own file to one aufgabe:<id>,
+                 unbinds and drops it, and signs exactly those published files.
   youtube-uploader  youtube-api (#3958, Alex 25.11.2026): stores private
                  transcripts, frames and media as its own machine account, bound
                  to cloud-session:YouTube only, and lists its own objects as a
@@ -65,6 +68,11 @@ ROUTE_PROFILES = {
         ("POST", "/storage/sign"),
         ("POST", _OBJECT + "/grants"),
         ("DELETE", _OBJECT + "/grants"),
+        # 6725/I2: task attachments. A narrowed key may share only as the
+        # publish step, unshare and drop only inside its own scopes.
+        ("POST", "/storage/grants/share"),
+        ("POST", "/storage/grants/unshare"),
+        ("POST", "/storage/grants/drop"),
     ),
     YOUTUBE_UPLOADER: (
         ("POST", "/storage/upload"),

@@ -8666,10 +8666,13 @@ def sign_media_links(
             raise HTTPException(status_code=422, detail={"error": "at most 100 leser_mandanten", "code": "invalid_leser_mandanten"})
         readers = {str(t).strip() for t in payload.leser_mandanten if str(t).strip()}
     objs = {o.id: o for o in db.query(StorageObject).filter(StorageObject.id.in_(ids)).all()}
-    granted = {g.object_id for g in db.query(MediaGrant.object_id).filter(
+    grant_via = {g.object_id: g.granted_via for g in db.query(MediaGrant.object_id, MediaGrant.granted_via).filter(
         MediaGrant.scope == scope, MediaGrant.object_id.in_(ids)).all()}
+    granted = set(grant_via)
     # project-uploader signs only what its machine account stored itself, even
-    # when someone else bound a foreign object to its scope.
+    # when someone else bound a foreign object to its scope. 6725/I2: except a
+    # file its own publish step bound to a task (aufgabe:); never on
+    # project-api:canvas, which is no publish kind.
     own_only = None
     if row.route_profile == _route_profiles.PROJECT_UPLOADER:
         own_only = current_user.id if _is_profile_account(current_user, row) else -1
@@ -8682,7 +8685,8 @@ def sign_media_links(
         o = objs.get(oid)
         if o is None or getattr(o, "tombstoned_at", None) is not None:
             items.append({"id": oid, "error": "not_found"}); continue
-        if own_only is not None and o.owner_user_id != own_only:
+        if (own_only is not None and o.owner_user_id != own_only
+                and not _scope_rules.is_publish_grant(row, scope, grant_via.get(oid))):
             items.append({"id": oid, "error": "not_granted"}); continue
         # #3329 (contract with Cloud-worker, variant B): `tenant` stays the
         # instance tenant for the key and the grant path. Without a grant a
