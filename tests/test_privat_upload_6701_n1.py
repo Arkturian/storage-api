@@ -227,7 +227,7 @@ def test_upload_chunk_of_private_person_is_encrypted(env):
 
 
 def test_fetch_for_private_person_is_refused(env):
-    r = env.c.post("/storage/fetch", headers=ON_BEHALF_PRIVATE, json={"url": "https://example.org/x.txt"})
+    r = env.c.post("/storage/fetch", headers=ON_BEHALF_PRIVATE, json={"url": "https://example.invalid/x.txt"})
     assert r.status_code == 422, r.text
     assert r.json()["detail"]["code"] == "privat_konto_unverschluesselt"
     assert _objects(env) == 0
@@ -317,3 +317,131 @@ def test_stream_exactly_one_segment_and_one_byte(env):
         assert r.json()["encrypted"] is True
         r2 = env.c.get(f"/storage/media/{r.json()['id']}", headers={"X-API-KEY": OWNER_KEY})
         assert r2.status_code == 200 and r2.content == body
+
+
+# --- Inventory: every route that writes an object's bytes -------------------
+# Each POST/PUT/PATCH route of the app is classified here. A new route fails
+# test_every_write_route_is_classified until someone decides how it treats a
+# private account; every byte-writing route is driven through REST below.
+
+BYTES_ENCRYPTED = {
+    ("POST", "/upload"), ("PUT", "/upload-ticket/{token}"), ("POST", "/upload-chunk"), ("PUT", "/upload-stream"),
+}
+BYTES_REFUSED = {
+    ("POST", "/fetch"), ("PUT", "/files/{object_id}"), ("POST", "/objects/{object_id}/replace-image"),
+}
+NO_OBJECT_BYTES = {
+    # issues the ticket; the bytes arrive at PUT /upload-ticket/{token}, encrypted when the ticket says so
+    ("POST", "/upload-ticket"),
+    # derived files of an existing object; encrypted objects are never transcoded (#3230)
+    ("POST", "/transcode/callback"),
+    # metadata, grants, signatures, AI and embeddings of existing objects, administration
+    ("POST", "/media/clear-cache"), ("POST", "/kg/embed/{object_id}"), ("POST", "/bulk-delete"),
+    ("POST", "/admin/clean-tenant"), ("POST", "/admin/delete-tenant"), ("POST", "/principals/ensure"),
+    ("POST", "/objects/{object_id}/analyze"), ("POST", "/asset-refs/batch"),
+    ("POST", "/media/{object_id}/focal"), ("PUT", "/media/{object_id}/focal"),
+    ("POST", "/objects/{object_id}/like"), ("PATCH", "/objects/{object_id}"),
+    ("POST", "/objects/{object_id}/embed"), ("POST", "/analyze-async/{object_id}"),
+    ("PUT", "/objects/{object_id}/embedding-text"), ("POST", "/objects/{object_id}/grants"),
+    ("POST", "/sign"), ("POST", "/grants/move"), ("POST", "/grants/share"), ("POST", "/grants/unshare"),
+    ("POST", "/grants/lookup"), ("POST", "/grants/drop"),
+    ("POST", "/objects/{object_id}/share-link"), ("POST", "/objects/{object_id}/abuse-review"),
+    ("POST", "/tenants/keys"), ("POST", "/tenants"),
+    ("POST", "/cleanup/by-collection"), ("POST", "/cleanup/by-user"), ("POST", "/cleanup/by-age"),
+    ("POST", "/storage/{asset_id}/tombstone"), ("POST", "/storage/{asset_id}/untombstone"),
+}
+
+
+def _write_routes():
+    from admin import routes as admin_routes
+    from storage import abuse_review, share_links
+    from storage import routes as storage_routes
+    from tenancy import routes as tenant_routes
+    found = set()
+    for router in (storage_routes.router, share_links.router, abuse_review.router,
+                   tenant_routes.router, admin_routes.router):
+        for r in router.routes:
+            for m in set(getattr(r, "methods", None) or ()) & {"POST", "PUT", "PATCH"}:
+                found.add((m, r.path))
+    return found
+
+
+def test_every_write_route_is_classified():
+    classified = BYTES_ENCRYPTED | BYTES_REFUSED | NO_OBJECT_BYTES
+    found = _write_routes()
+    assert found - classified == set(), "new write route: decide how it treats a private account"
+    assert classified - found == set(), "classified route no longer exists"
+
+
+NEW_BYTES = b"NEUER INHALT, privat, Inventur\n" * 3000
+
+
+def _existing_plain_object(env):
+    env.state.schalter = False  # stored before the account turned private
+    oid = _post(env, {"X-API-KEY": OWNER_KEY}).json()["id"]
+    env.state.schalter = True
+    return oid
+
+
+def _via_upload(env):
+    return env.c.post("/storage/upload", headers=ON_BEHALF_PRIVATE,
+                      files={"file": ("x.txt", NEW_BYTES, "text/plain")}, data={"encrypted": "false"})
+
+
+def _via_ticket(env):
+    r = env.c.post("/storage/upload-ticket", headers=ON_BEHALF_PRIVATE, params={"filename": "x.txt"})
+    assert r.status_code == 200, r.text
+    return env.c.put("/storage/upload-ticket/" + r.json()["token"], content=NEW_BYTES)
+
+
+def _via_chunk(env):
+    return env.c.post("/storage/upload-chunk", headers=ON_BEHALF_PRIVATE, content=base64.b64encode(NEW_BYTES).decode(),
+                      params={"upload_id": "inv-6701", "total_chunks": 1, "index": 0, "filename": "x.txt"})
+
+
+def _via_stream(env):
+    return env.c.put("/storage/upload-stream", headers=ON_BEHALF_PRIVATE, params={"filename": "x.txt"},
+                     content=NEW_BYTES)
+
+
+def _via_fetch(env):
+    return env.c.post("/storage/fetch", headers=ON_BEHALF_PRIVATE, json={"url": "https://example.invalid/x.txt"})
+
+
+def _via_put_files(env):
+    oid = _existing_plain_object(env)
+    return env.c.put(f"/storage/files/{oid}", headers={"X-API-KEY": OWNER_KEY},
+                     files={"file": ("x.txt", NEW_BYTES, "text/plain")})
+
+
+def _via_replace_image(env):
+    oid = _existing_plain_object(env)
+    return env.c.post(f"/storage/objects/{oid}/replace-image", headers={"X-API-KEY": OWNER_KEY},
+                      files={"file": ("x.png", b"\x89PNG\r\n\x1a\n" + NEW_BYTES, "image/png")})
+
+
+BYTE_ROUTE_CALLS = {
+    ("POST", "/upload"): _via_upload,
+    ("PUT", "/upload-ticket/{token}"): _via_ticket,
+    ("POST", "/upload-chunk"): _via_chunk,
+    ("PUT", "/upload-stream"): _via_stream,
+    ("POST", "/fetch"): _via_fetch,
+    ("PUT", "/files/{object_id}"): _via_put_files,
+    ("POST", "/objects/{object_id}/replace-image"): _via_replace_image,
+}
+
+
+def test_every_byte_route_is_driven_below():
+    assert set(BYTE_ROUTE_CALLS) == BYTES_ENCRYPTED | BYTES_REFUSED
+
+
+@pytest.mark.parametrize("route", sorted(BYTE_ROUTE_CALLS), ids=lambda r: f"{r[0]} {r[1]}")
+def test_no_byte_route_stores_plaintext_of_a_private_account(env, route):
+    r = BYTE_ROUTE_CALLS[route](env)
+    if route in BYTES_ENCRYPTED:
+        assert r.status_code == 200, r.text
+        assert r.json()["encrypted"] is True
+    else:
+        assert r.status_code == 422, r.text
+        assert r.json()["detail"]["code"] == "privat_konto_unverschluesselt"
+    assert not _bytes_on_disk_contain(env, NEW_BYTES[:64])
