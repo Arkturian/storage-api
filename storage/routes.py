@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import func, or_, not_, and_
 from typing import Optional, List, Any, Dict, Tuple
 import json
+import asyncio
 import os
 import re
 import hmac
@@ -2428,6 +2429,20 @@ def _check_stream_scope(request: Request, db: Session, grant_scope: Optional[str
                 "error": "grant_scope must be an agent scope or this key's own scope", "code": "ingest_upload_refused"})
 
 
+async def _begin_stream_seal(filename: str, tenant_id: str):
+    """Fresh key for a streamed encrypted upload (6701/N1); 503 when this
+    instance cannot encrypt, before any byte is read."""
+    from storage.encryption import EncryptionError, begin_seal, load_config
+    if not load_config().ready:
+        raise HTTPException(status_code=503, detail={
+            "error": "encryption is not configured on this instance", "code": "encryption_key_unavailable"})
+    try:
+        # KMS round trip (up to 5 s): off the event loop.
+        return await asyncio.to_thread(begin_seal, filename, tenant=tenant_id)
+    except EncryptionError as exc:
+        raise _encryption_http_error(exc)
+
+
 @router.put("/upload-stream", response_model=StorageObjectResponse)
 async def upload_stream(
     request: Request,
@@ -2442,6 +2457,10 @@ async def upload_stream(
     tenant_id: str = Depends(get_tenant_id),
 ):
     """#4329: store one large file, always private, streamed to disk.
+
+    Projekt 39 N1: when the upload belongs to a private account it is
+    encrypted while it arrives (only ciphertext is spooled); unknown status
+    gives 503 privat_status_unbekannt before any byte is read.
 
     PUT the raw bytes as the request body (no multipart, no base64) with the
     usual X-API-KEY. Up to STREAM_MAX_FILE_SIZE (2 GiB). Memory stays bounded:
@@ -2470,23 +2489,34 @@ async def upload_stream(
         if int(declared) == 0:
             raise HTTPException(status_code=400, detail={"error": "empty body — PUT the raw file bytes", "code": "empty_upload"})
     from storage.service import generic_storage
-    spool_dir = generic_storage.stream_dir(tenant_id)
+    # Projekt 39 N1: a private account's upload is encrypted while it arrives;
+    # no plaintext byte reaches the disk.
+    seal = None
+    if await _privat_pflicht(db, current_user, grant_scope):
+        seal = await _begin_stream_seal(filename, tenant_id)
+    import secrets as _secrets
+    if seal is not None:
+        tmp = generic_storage.encrypted_spool_path(seal.object_key, tenant_id)
+    else:
+        tmp = generic_storage.stream_dir(tenant_id) / f".incoming-{_secrets.token_hex(16)}.part"
     need = (int(declared) if declared else limit) + _STREAM_DISK_RESERVE
-    if shutil.disk_usage(spool_dir).free < need:
+    if shutil.disk_usage(tmp.parent).free < need:
         raise HTTPException(status_code=507, detail={"error": "not enough disk space for this upload", "code": "insufficient_storage"})
     owner_id = current_user.id
     # The body may take minutes; do not hold a pooled DB connection meanwhile
     # (#2315). The session reconnects on its next use below.
     db.close()
 
-    import secrets as _secrets
     import aiofiles
-    tmp = spool_dir / f".incoming-{_secrets.token_hex(16)}.part"
     try:
         hasher = hashlib.sha256()
+        cipher_hasher = hashlib.sha256()
         head = bytearray()
         total = 0
         async with aiofiles.open(tmp, "xb") as out:
+            if seal is not None:
+                cipher_hasher.update(seal.sealer.header)
+                await out.write(seal.sealer.header)
             async for chunk in request.stream():
                 if not chunk:
                     continue
@@ -2496,7 +2526,16 @@ async def upload_stream(
                 hasher.update(chunk)
                 if len(head) < _STREAM_HEAD_BYTES:
                     head += chunk[:_STREAM_HEAD_BYTES - len(head)]
+                if seal is not None:
+                    chunk = seal.sealer.update(chunk)
+                    cipher_hasher.update(chunk)
                 await out.write(chunk)
+            if seal is not None and total:
+                last = seal.sealer.finish()
+                cipher_hasher.update(last)
+                await out.write(last)
+                await out.flush()
+                await asyncio.to_thread(os.fsync, out.fileno())
         if total == 0:
             raise HTTPException(status_code=400, detail={"error": "empty body — PUT the raw file bytes", "code": "empty_upload"})
         if declared is not None and total != int(declared):
@@ -2505,11 +2544,16 @@ async def upload_stream(
         if expected is not None and checksum != expected:
             raise HTTPException(status_code=422, detail={
                 "error": "received bytes do not match X-Content-SHA256", "code": "checksum_mismatch", "sha256": checksum})
+        if seal is not None:
+            streamed = {"src_path": tmp, "seal": seal, "plain_size": total,
+                        "checksum": cipher_hasher.hexdigest(), "head": bytes(head)}
+        else:
+            streamed = {"src_path": tmp, "size": total, "checksum": checksum, "head": bytes(head)}
         try:
             saved_obj = await save_file_and_record(
                 db, owner_user_id=owner_id, data=b"", original_filename=filename, context=context,
                 is_public=False, collection_id=collection_id, tenant_id=tenant_id, ttl_hours=ttl_hours,
-                streamed={"src_path": tmp, "size": total, "checksum": checksum, "head": bytes(head)},
+                encrypted=seal is not None, streamed=streamed,
             )
         except ValueError as exc:
             raise HTTPException(status_code=500, detail={"error": str(exc), "code": "store_failed"})
@@ -2518,6 +2562,14 @@ async def upload_stream(
             tmp.unlink(missing_ok=True)  # gone already when it was renamed into place
         except OSError:
             pass
+    if seal is not None:
+        saved_obj.ai_safety_status = "skipped_encrypted"
+        saved_obj.transcoding_status = None
+        db.commit()
+        _resp = StorageObjectResponse.from_orm(saved_obj)
+        from types import SimpleNamespace as _NS
+        _resp.grant_scope = _bind_on_upload(db, saved_obj, grant_scope, _NS(id=owner_id))
+        return _hydrate_encrypted_response(_resp, saved_obj, request)
     _mj = dict(saved_obj.metadata_json or {})
     _mj["private_media"] = True
     saved_obj.metadata_json = _mj

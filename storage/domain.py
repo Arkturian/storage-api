@@ -34,6 +34,8 @@ async def save_file_and_record(
 
     streamed (#4329): {src_path, size, checksum, head} of a body already on
     disk in generic_storage.stream_dir(tenant); `data` is then ignored.
+    With encrypted=True it is {src_path, seal, plain_size, checksum, head}:
+    ciphertext already in generic_storage.encrypted_spool_path() (6701/N1).
 
     encrypted=True (#3230): copy mode only; ciphertext on disk, wrapped keys in
     the row, always private (is_public=0 + private_media=1, one-way), no
@@ -50,12 +52,21 @@ async def save_file_and_record(
     if encrypted:
         if storage_mode != "copy" or reference_path or external_uri:
             raise ValueError("encrypted objects support storage_mode=copy only")
-        saved = await generic_storage.save_encrypted(
-            data=data,
-            original_filename=original_filename,
-            tenant_id=tenant_id or "arkturian",
-            mime_type=mime_type,
-        )
+        if streamed is not None:
+            # 6701/N1: ciphertext was written while the body arrived.
+            saved = await generic_storage.save_encrypted_from_path(
+                **streamed,
+                original_filename=original_filename,
+                tenant_id=tenant_id or "arkturian",
+                mime_type=mime_type,
+            )
+        else:
+            saved = await generic_storage.save_encrypted(
+                data=data,
+                original_filename=original_filename,
+                tenant_id=tenant_id or "arkturian",
+                mime_type=mime_type,
+            )
     # External mode - file stays on external server, only metadata saved
     elif storage_mode == "external":
         if not external_uri:

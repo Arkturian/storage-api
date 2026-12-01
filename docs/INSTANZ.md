@@ -212,6 +212,7 @@ Ein einziger privater Inhaber macht den ganzen Upload privat.
 | Weg | privates Konto |
 |---|---|
 | `POST /storage/upload`, `POST /storage/upload-ticket` (+ `PUT`), `POST /storage/upload-chunk` | wird verschlüsselt abgelegt |
+| `PUT /storage/upload-stream` (bis 2 GiB) | wird beim Eintreffen verschlüsselt: Schlüssel vor dem ersten Byte, auf die Platte kommt nur Geheimtext (`media-enc/<mandant>/.<key>.part`, dann umbenannt). Den Status fragt sie vor dem Lesen des Körpers. |
 | `/upload` mit `storage_mode` reference/external, HLS-Ergebnis, `owner_email` oder ohne Bytes | 422 `privat_konto_unverschluesselt` |
 | `POST /storage/fetch` | 422 `privat_konto_unverschluesselt` |
 | `PUT /storage/files/{id}`, `POST /storage/objects/{id}/replace-image` auf ein unverschlüsseltes Objekt | 422 `privat_konto_unverschluesselt` |
@@ -219,7 +220,7 @@ Ein einziger privater Inhaber macht den ganzen Upload privat.
 
 Die Antworten der auth-api gelten 60 s je Konto. „Unbekannt“ wird nicht gemerkt. Ein Upload ohne Inhaber fragt nicht nach.
 
-`PUT /storage/upload-stream` ist noch nicht angeschlossen. Der Weg folgt in diesem Paket mit Verschlüsseln beim Schreiben.
+Beim Stream hält die storage-api höchstens ein Segment (64 KiB) Klartext im Speicher. Ein Segment wird erst verschlüsselt, wenn das nächste Byte da ist; so trägt nur das wirklich letzte die Ende-Marke. Eine abgebrochene Übertragung ergibt deshalb nie eine gültige Datei. Die Prüfsumme `X-Content-SHA256` gilt weiter für den Klartext, die gespeicherte `checksum` ist die des Geheimtexts.
 
 **Konfiguration:**
 
@@ -230,7 +231,9 @@ Die Antworten der auth-api gelten 60 s je Konto. „Unbekannt“ wird nicht geme
 
 Nur ein ausdrückliches `aus` schaltet die Prüfung ab. Fehlt der Schnappschuss, ist er unlesbar oder fehlt der Wert, wird geprüft. Eine Lücke in der Konfiguration lässt so nie Klartext eines privaten Kontos durch. Ohne Dienstidentität antworten Uploads mit Inhaber dann 503.
 
-**Prüfen:** `tests/test_privat_6701_n1.py`, `tests/test_privat_upload_6701_n1.py` (REST-Pfad, auth-api nachgestellt). Am Stand vor N1 (dd97c27) sind die Tests rot; grün bleibt nur „Schalter aus“, das alte Verhalten.
+**Prüfen:** `tests/test_privat_6701_n1.py`, `tests/test_privat_upload_6701_n1.py` (REST-Pfad, auth-api nachgestellt), `tests/test_segment_sealer_6701_n1.py` (Stream-Verschlüssler). Am Stand vor N1 (dd97c27) sind die Tests rot; grün bleibt nur „Schalter aus“, das alte Verhalten. Die Stream-Tests sind am Stand ce4e90a rot, bis auf „offenes Konto bleibt Klartext“ und „falsche Prüfsumme hinterlässt nichts“, die das alte Verhalten absichern.
+
+**Einrichten, Reihenfolge:** Erst muss der Schnappschuss mit `funktion.private_konten` auf jeder Instanz liegen (Config, #4624), dann darf dieser Stand ausgerollt werden. Sonst gilt dort „prüfen“, und ohne Dienstidentität oder ohne I3 in der auth-api antworten alle Ablagen mit Inhaber 503. Auf einer frischen Instanz startet die storage-api im Bootstrap vor auth-api und config-api (Cloud-release, 01.12.); wie der Schnappschuss davor hinkommt, klärt #4624.
 
 **Rückweg:** Release zurück, ohne Migration. Danach gilt wieder der Stand vor N1: Uploads privater Konten liegen im Klartext, wenn der Aufrufer nicht `encrypted=true` setzt. Schneller ohne Release: `funktion.private_konten=aus` über die Config-API. Zuletzt geprobt: noch nicht.
 

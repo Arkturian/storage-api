@@ -246,3 +246,74 @@ def test_replacing_bytes_of_plain_object_of_private_person_is_refused(env):
                    files={"file": ("bild.png", png, "image/png")})
     assert r.status_code == 422, r.text
     assert r.json()["detail"]["code"] == "privat_konto_unverschluesselt"
+
+
+# --- PUT /storage/upload-stream: encrypted while it arrives -----------------
+
+BIG = bytes(range(256)) * 900  # 230 400 bytes: four segments of 64 KiB, the last one short
+
+
+def _stream(env, headers, body=BIG, **params):
+    return env.c.put("/storage/upload-stream", headers=headers,
+                     params={"filename": "sendung.wav", **params}, content=body)
+
+
+def _bytes_on_disk_contain(env, needle: bytes) -> bool:
+    return any(p.is_file() and needle in p.read_bytes() for p in env.root.rglob("*"))
+
+
+def test_stream_of_private_person_is_encrypted_while_it_arrives(env):
+    r = _stream(env, ON_BEHALF_PRIVATE)
+    assert r.status_code == 200, r.text
+    assert r.json()["encrypted"] is True
+    assert not _bytes_on_disk_contain(env, BIG[1000:1064])
+    assert not list(env.root.rglob("*.part")), "spool file left behind"
+    oid = r.json()["id"]
+    # the service that streamed it gets no bytes back (#4515) ...
+    r2 = env.c.get(f"/storage/media/{oid}", headers=ON_BEHALF_PRIVATE)
+    assert r2.status_code == 403
+    assert r2.json()["detail"]["code"] == "encrypted_on_behalf_denied"
+    # ... the owner does, byte for byte, also a range across a segment border
+    r3 = env.c.get(f"/storage/media/{oid}", headers={"X-API-KEY": OWNER_KEY})
+    assert r3.status_code == 200 and r3.content == BIG
+    r4 = env.c.get(f"/storage/media/{oid}", headers={"X-API-KEY": OWNER_KEY, "Range": "bytes=65530-65545"})
+    assert r4.status_code == 206 and r4.content == BIG[65530:65546]
+
+
+def test_stream_with_private_agent_scope_is_encrypted(env):
+    r = _stream(env, {"X-API-KEY": OPEN_KEY}, grant_scope=f"cloud-session:{PRIVATE_AGENT}")
+    assert r.status_code == 200, r.text
+    assert r.json()["encrypted"] is True
+    assert ("agent", PRIVATE_AGENT) in env.asked
+
+
+def test_stream_of_open_account_stays_plain(env):
+    r = _stream(env, ON_BEHALF_OPEN)
+    assert r.status_code == 200, r.text
+    assert not r.json().get("encrypted")
+
+
+def test_stream_unknown_status_reads_and_stores_nothing(env):
+    env.state.down = True
+    r = _stream(env, ON_BEHALF_OPEN)
+    assert r.status_code == 503, r.text
+    assert r.json()["detail"]["code"] == "privat_status_unbekannt"
+    assert _objects(env) == 0
+    assert not _bytes_on_disk_contain(env, BIG[1000:1064])
+
+
+def test_stream_checksum_mismatch_leaves_no_ciphertext(env):
+    r = _stream(env, {**ON_BEHALF_PRIVATE, "X-Content-SHA256": "0" * 64})
+    assert r.status_code == 422, r.text
+    assert _objects(env) == 0
+    assert not [p for p in env.root.rglob("*") if p.is_file()], "nothing may stay on disk"
+
+
+def test_stream_exactly_one_segment_and_one_byte(env):
+    from storage.encryption import SEGMENT_SIZE
+    for body in (BIG[:SEGMENT_SIZE], b"x"):
+        r = _stream(env, ON_BEHALF_PRIVATE, body=body)
+        assert r.status_code == 200, r.text
+        assert r.json()["encrypted"] is True
+        r2 = env.c.get(f"/storage/media/{r.json()['id']}", headers={"X-API-KEY": OWNER_KEY})
+        assert r2.status_code == 200 and r2.content == body
