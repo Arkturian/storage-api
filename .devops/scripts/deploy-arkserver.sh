@@ -10,10 +10,18 @@
 # identical to the deployed revision (no unrecorded drift).
 #
 # Order: lock → preflight → tests → backup → copy → restart → health →
-# verify → markers. From the first live mutation until the markers are
-# written, ANY failure (copy, restart, health, verify, marker) rolls back:
-# files and markers restored from the backup, service restarted, health
-# checked. The original exit code is kept; a failed rollback is reported
+# workers → verify → markers. From the first live mutation until the markers
+# are written, ANY failure (copy, restart, health, worker, verify, marker)
+# rolls back: files and markers restored from the backup, service and workers
+# restarted, health and workers checked.
+#
+# Workers (#4523): every ACTIVE service unit whose WorkingDirectory is LIVE
+# (besides the API) runs this code too and is restarted after the API, one by
+# one. A worker counts as up when it is active and keeps its MainPID over
+# DEPLOY_WORKER_SETTLE seconds (a Celery import error exits at once). Celery
+# shuts down warm on SIGTERM within the unit's TimeoutStopSec; a task still
+# running then is killed and redelivered (task_acks_late +
+# task_reject_on_worker_lost in celery_app.py). The original exit code is kept; a failed rollback is reported
 # loudly. No success marker is written on any failure path.
 #
 # Usage: deploy-arkserver.sh --expect <sha> [--from <deployed-sha>] [--dry-run]
@@ -27,6 +35,7 @@
 # Path overrides exist only for the isolated self-test (.devops/tests/):
 #   STORAGE_LIVE_DIR STORAGE_DB_PATH STORAGE_BACKUP_ROOT DEPLOY_LOCK_FILE
 #   DEPLOY_BACKUP_OWNER DEPLOY_BACKUP_GROUP DEPLOY_HEALTH_TRIES
+# DEPLOY_WORKER_SETTLE  seconds a restarted worker must stay up (default 5)
 
 set -Eeuo pipefail
 
@@ -41,6 +50,8 @@ BACKUP_OWNER="${DEPLOY_BACKUP_OWNER:-storageapi}"  # #3230: DB gehört storageap
 BACKUP_GROUP="${DEPLOY_BACKUP_GROUP:-storage-db}"
 HEALTH_TRIES="${DEPLOY_HEALTH_TRIES:-60}"
 SERVICE="storage-api.service"
+WORKER_SETTLE="${DEPLOY_WORKER_SETTLE:-5}"
+workers=()
 HEALTH_URL="http://127.0.0.1:8080/health"
 EXPECTED_HOST="arkserver.arkturian.com"
 
@@ -75,6 +86,43 @@ health_ok() {
   return 1
 }
 
+discover_workers() {
+  # Active service units that run from LIVE, besides the API (#4523).
+  local listing u wd
+  listing="$(systemctl list-units --type=service --state=active --plain --no-legend --no-pager)" \
+    || die "cannot list active units"
+  while read -r u _; do
+    [[ "$u" == *.service && "$u" != "$SERVICE" ]] || continue
+    wd="$(systemctl show -p WorkingDirectory --value "$u")" || die "cannot read WorkingDirectory of $u"
+    [[ "$wd" == "$LIVE" ]] && workers+=("$u")
+  done <<< "$listing"
+  return 0
+}
+
+restart_workers() {
+  # Restart every worker, then require each to be active with an unchanged
+  # MainPID after WORKER_SETTLE seconds. Returns 1 if any is not up.
+  local u st now bad=0
+  local -A pid=()
+  (( ${#workers[@]} )) || return 0
+  for u in "${workers[@]}"; do
+    if sudo systemctl restart "$u"; then
+      pid[$u]="$(systemctl show -p MainPID --value "$u" || true)"
+    else
+      echo "   worker $u: restart failed" >&2; bad=1
+    fi
+  done
+  sleep "$WORKER_SETTLE"
+  for u in "${!pid[@]}"; do
+    st="$(systemctl is-active "$u" || true)"
+    now="$(systemctl show -p MainPID --value "$u" || true)"
+    if [[ "$st" != active || -z "$now" || "$now" == 0 || "$now" != "${pid[$u]}" ]]; then
+      echo "   worker $u not up (state $st, MainPID ${pid[$u]:-?} -> ${now:-?})" >&2; bad=1
+    fi
+  done
+  return "$bad"
+}
+
 rollback() {
   # Runs with errexit off: every step is attempted, every failure counted.
   local bad=0 f
@@ -106,6 +154,7 @@ rollback() {
   done
   sudo systemctl restart "$SERVICE" || { echo "   restart during rollback failed" >&2; bad=1; }
   health_ok || { echo "   health after rollback failed" >&2; bad=1; }
+  restart_workers || { echo "   workers after rollback not up" >&2; bad=1; }
   return "$bad"
 }
 
@@ -182,7 +231,13 @@ for f in "${files[@]}"; do
     [[ ! -e "$LIVE/$f" ]] || die "drift: $LIVE/$f exists but is new in this release"
   fi
 done
+discover_workers
 echo "deployed: $(git rev-parse --short "$from_rev")   target: $short"
+if (( ${#workers[@]} )); then
+  echo "workers to restart after the API: ${workers[*]}"
+else
+  echo "workers to restart after the API: none active in $LIVE"
+fi
 if [[ ${#files[@]} -gt 0 ]]; then
   printf '  %s\n' "${files[@]}"
 else
@@ -266,6 +321,12 @@ health_ok || die "health check failed after restart"
 if sudo journalctl -u "$SERVICE" --since "$since" --no-pager | grep -q "Traceback"; then
   sudo journalctl -u "$SERVICE" --since "$since" --no-pager | tail -40 >&2
   die "traceback after restart"
+fi
+
+if (( ${#workers[@]} )); then
+  step "Restart workers"
+  restart_workers || die "worker not up after restart"
+  printf '  %s up\n' "${workers[@]}"
 fi
 
 step "Verify"
