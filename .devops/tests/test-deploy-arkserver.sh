@@ -41,8 +41,26 @@ exec /usr/bin/sudo -n ${user:+-u "$user"} "$@"
 EOF
 cat > "$T/bin/systemctl" <<'EOF'
 #!/usr/bin/env bash
-# Pops the next exit code from $FAKE/restart_rc (one per line; empty → 0).
+# restart: pops the next exit code from $FAKE/restart_rc (one per line; empty → 0).
+# Workers (#4523): $FAKE/units holds "<unit> <WorkingDirectory> <state>" lines,
+# @LIVE@ stands for STORAGE_LIVE_DIR. $FAKE/crash names a unit whose first
+# is-active after a restart reports "activating" (crashed at import).
 echo "systemctl $*" >> "$FAKE/events"
+case "$1" in
+  list-units)
+    [[ -s "$FAKE/units" ]] && awk '$3=="active"{print $1" loaded active running fake"}' "$FAKE/units"
+    exit 0 ;;
+  show)
+    unit="${*: -1}"
+    case " $* " in
+      *" WorkingDirectory "*) awk -v u="$unit" '$1==u{print $2}' "$FAKE/units" | sed "s|@LIVE@|$STORAGE_LIVE_DIR|" ;;
+      *" MainPID "*) echo 4242 ;;
+    esac
+    exit 0 ;;
+  is-active)
+    if [[ -s "$FAKE/crash" && "$(cat "$FAKE/crash")" == "$2" ]]; then : > "$FAKE/crash"; echo activating; exit 3; fi
+    echo active; exit 0 ;;
+esac
 rc=0
 if [[ -s "$FAKE/restart_rc" ]]; then rc="$(head -n1 "$FAKE/restart_rc")"; sed -i 1d "$FAKE/restart_rc"; fi
 # A started process reads .deployed-rev once (#3508); $FAKE/stuck_rev simulates
@@ -179,6 +197,35 @@ run --expect "$C2" --from "$C1"; rc=$?
 live_is_v1 && ok "files restored" || bad "files not restored"
 no_marker && ok "no success marker, .deployed-rev rolled back" || bad "marker written"
 rm -f "$T/fake/stuck_rev"
+
+echo "M) workers (#4523): active units in LIVE restart after the API, others untouched"
+fresh_live
+printf 'w1.service @LIVE@ active\nw2.service @LIVE@ inactive\nother.service /elsewhere active\nstorage-api.service @LIVE@ active\n' > "$T/fake/units"
+DEPLOY_WORKER_SETTLE=0 run --expect "$C2" --from "$C1"; rc=$?
+[[ $rc -eq 0 ]] && ok "exit 0" || { bad "exit $rc"; tail -8 "$T/out"; }
+grep -q "workers to restart after the API: w1.service$" "$T/out" && ok "plan names w1 only" || bad "plan: $(grep 'workers to restart' "$T/out")"
+grep -q "^systemctl restart w1.service$" "$T/fake/events" && ok "w1 restarted" || bad "w1 not restarted"
+! grep -qE "^systemctl restart (w2|other)\.service" "$T/fake/events" && ok "inactive and foreign units untouched" || bad "touched w2/other"
+[[ "$(grep -c '^systemctl restart storage-api.service$' "$T/fake/events")" -eq 1 ]] && ok "API restarted once" || bad "API restarts $(grep -c 'restart storage-api' "$T/fake/events")"
+[[ "$(grep -n 'restart' "$T/fake/events" | head -1)" == *storage-api.service ]] && ok "API before workers" || bad "order wrong"
+
+echo "N) a worker does not come up: rollback restores files and restarts it again"
+fresh_live
+printf 'w1.service @LIVE@ active\n' > "$T/fake/units"; echo w1.service > "$T/fake/crash"
+DEPLOY_WORKER_SETTLE=0 run --expect "$C2" --from "$C1"; rc=$?
+[[ $rc -ne 0 ]] && grep -q "worker w1.service not up" "$T/out" && ok "fails, names the worker" || { bad "exit $rc"; tail -8 "$T/out"; }
+live_is_v1 && ok "files restored" || bad "files not restored"
+no_marker && ok "no success marker" || bad "marker written"
+[[ "$(grep -c '^systemctl restart w1.service$' "$T/fake/events")" -eq 2 ]] && ok "rollback restarted the worker" || bad "w1 restarts $(grep -c 'restart w1' "$T/fake/events")"
+grep -q "rollback complete" "$T/out" && ok "rollback reported" || bad "no rollback report"
+
+echo "O) dry run names the workers and restarts nothing"
+fresh_live
+printf 'w1.service @LIVE@ active\n' > "$T/fake/units"
+run --dry-run --expect "$C2" --from "$C1"; rc=$?
+[[ $rc -eq 0 ]] && grep -q "workers to restart after the API: w1.service$" "$T/out" && ok "plan shown" || { bad "exit $rc"; tail -5 "$T/out"; }
+! grep -q "restart" "$T/fake/events" 2>/dev/null && ok "nothing restarted" || bad "restarted in dry run"
+live_is_v1 && no_marker && ok "nothing changed" || bad "changed"
 
 echo "H) success"
 fresh_live

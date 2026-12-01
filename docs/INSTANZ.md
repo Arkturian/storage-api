@@ -129,4 +129,14 @@ Zuletzt geprobt: 01.12.2026 auf arkserver. Zurück auf a6b2f85 um 01:30:30Z, Hea
 
 **Prüfen:** `find <AI_SCRATCH_DIR> -maxdepth 1 -name 'ai_*' -mmin +60` sollte nur Objekte mit `ai_safety_status=failed` liefern.
 
-**Rückweg:** Commit zurücknehmen. Dann wird nur die Warnung wieder still, am Verhalten ändert sich nichts. Die Worker laufen aus demselben Baum, werden vom Deploy-Skript aber nicht neu gestartet (#4523). Deshalb nach einem Vor- oder Rückschritt `storage-safety-worker`, `storage-ai-worker` und `celery-worker` von Hand neu starten. Zuletzt geprobt: 01.12.2026 auf arkserver. Zurück auf dfef76e um 06:27:06Z, Health grün um 06:27:11Z. Wieder vor auf d354482 um 06:27:11Z, Health grün um 06:27:16Z. Die Worker waren beide Male aktiv.
+**Rückweg:** Commit zurücknehmen. Dann wird nur die Warnung wieder still, am Verhalten ändert sich nichts. Die Worker laufen aus demselben Baum. Bis #4523 hat das Deploy-Skript sie nicht neu gestartet, deshalb liefen sie bei diesem Rückweg-Test noch von Hand mit. Zuletzt geprobt: 01.12.2026 auf arkserver. Zurück auf dfef76e um 06:27:06Z, Health grün um 06:27:11Z. Wieder vor auf d354482 um 06:27:11Z, Health grün um 06:27:16Z. Die Worker waren beide Male aktiv.
+
+## Ausrollen am Kern: Worker laufen mit (#4523)
+
+**Zweck:** `.devops/scripts/deploy-arkserver.sh` startet nach dem API-Neustart und dem Health-Check alle Worker neu, die denselben Code ausführen. Gemeint sind alle **aktiven** systemd-Service-Units, deren `WorkingDirectory` das Live-Verzeichnis ist, ohne die API. Am 01.12.2026 waren das `storage-safety-worker`, `storage-ai-worker`, `celery-worker` und `storage-embeddings-worker`. Die Liste ermittelt das Skript bei jedem Lauf selbst, eine feste Liste gibt es nicht. Sie steht im Plan, auch bei `--dry-run`. Inaktive Units wie `celery-beat` und `flower` bleiben aus.
+
+**Prüfen:** Ein Worker gilt als oben, wenn er nach `DEPLOY_WORKER_SETTLE` Sekunden (Vorgabe 5) `active` ist und seine MainPID behalten hat. Sonst geht das Skript zurück: Dateien und Marker zurück, API und Worker neu gestartet, beide geprüft. Der Selbsttest `.devops/tests/test-deploy-arkserver.sh` deckt das mit den Fällen M, N und O ab.
+
+**Grenze:** Celery fährt bei SIGTERM warm herunter, höchstens bis zum `TimeoutStopSec` der Unit (1–2 min). Eine Aufgabe, die dann noch läuft, etwa ein langer Transcode, wird abgebrochen und neu zugestellt (`task_acks_late`, `task_reject_on_worker_lost`). Sie beginnt also von vorn.
+
+**Rückweg:** Das Skript ist Werkzeug und liegt nicht im Live-Verzeichnis. Zurück heißt: den Commit zurücknehmen. Am laufenden Dienst ändert sich dadurch nichts.
