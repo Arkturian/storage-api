@@ -264,6 +264,8 @@ class StorageObject(Base):
     reference_mtime_ns = Column(BigInteger, nullable=True)
     reference_size = Column(BigInteger, nullable=True)
     reference_state = Column(String, nullable=True)
+    # Path references (#4561): when the bytes behind reference_path last changed.
+    reference_changed_at = Column(DateTime, nullable=True)
 
     # Multi-Tenancy (v4.0)
     tenant_id = Column(String(50), default="arkturian", index=True)  # Tenant identifier for multi-tenancy
@@ -389,6 +391,8 @@ class StorageObjectResponse(BaseModel):
     storage_mode: str = "copy"
     reference_path: Optional[str] = None
     external_uri: Optional[str] = None
+    reference_state: Optional[str] = None  # #4561: "ok" | "missing" for reference objects
+    reference_changed_at: Optional[datetime] = None  # #4561: last change of the referenced bytes
     ai_context_metadata: Optional[Dict[str, Any]] = None
     tenant_id: str = "arkturian"
     owner_email: Optional[str] = None  # Populated from join in search queries

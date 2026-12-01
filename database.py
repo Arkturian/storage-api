@@ -200,7 +200,7 @@ async def connect_db():
                 # OpenCloud reference objects (#2810)
                 for _col, _ddl in (("opencloud_space_id", "VARCHAR"), ("opencloud_file_id", "VARCHAR"),
                                    ("reference_mtime_ns", "BIGINT"), ("reference_size", "BIGINT"),
-                                   ("reference_state", "VARCHAR")):
+                                   ("reference_state", "VARCHAR"), ("reference_changed_at", "DATETIME")):
                     if _col not in scols:
                         conn.execute(text(f"ALTER TABLE storage_objects ADD COLUMN {_col} {_ddl}"))
                 conn.execute(text("CREATE INDEX IF NOT EXISTS ix_storage_objects_opencloud_file_id "

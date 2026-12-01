@@ -140,3 +140,57 @@ Zuletzt geprobt: 01.12.2026 auf arkserver. Zurück auf a6b2f85 um 01:30:30Z, Hea
 **Grenze:** Celery fährt bei SIGTERM warm herunter, höchstens bis zum `TimeoutStopSec` der Unit (1–2 min). Eine Aufgabe, die dann noch läuft, etwa ein langer Transcode, wird abgebrochen und neu zugestellt (`task_acks_late`, `task_reject_on_worker_lost`). Sie beginnt also von vorn.
 
 **Rückweg:** Das Skript ist Werkzeug und liegt nicht im Live-Verzeichnis. Zurück heißt: den Commit zurücknehmen. Am laufenden Dienst ändert sich dadurch nichts.
+
+## Dateien an Ort und Stelle (Referenzen, #4561)
+
+**Zweck:** Eine Datei auf der Maschine der Instanz wird im Storage registriert (ID, Metadaten, Suche, `/storage/media/<id>`), **ohne Kopie**. Sie bleibt im Ordner, im Finder auffindbar. Die Rechte und die Signierung sind dieselben wie bei kopierten Dateien.
+
+**Abhängigkeiten:**
+- Die Datei muss für den Dienstbenutzer der storage-api lesbar sein, auf P3 zum Beispiel über virtiofs, nur lesend.
+- OpenCloud-Ordner (#2810) laufen über `storage/opencloud.py`, nicht über diesen Weg.
+
+**Konfiguration** (dienstlokal, ohne Vorgabe im Code):
+
+| Wert | Quelle | Bedeutung |
+|---|---|---|
+| `STORAGE_REFERENCE_ROOTS` | am Kern: Drop-in `storage-api.service.d/70-reference-roots-4561.conf` (Spiegel unter `systemd/`) | Wurzeln für echte Admins, durch `:` getrennt |
+| `STORAGE_REFERENCE_TENANT_ROOTS` | Kundeninstanz: Kundenlauf aus `tenant.yaml` `storage.referenz_wurzeln`, nur solange die Funktion `storage_referenzen` in der Config-API für die Instanz `an` ist | Wurzeln je Mandantenschlüssel, `mandant=/pfad;mandant=/pfad2` |
+
+- **Leer oder nicht gesetzt heißt aus:** Registrieren ergibt 403 `reference_forbidden`.
+- **Hinter dem MCP-Gateway** zählt der Mandant des Aufrufers (`X-Caller-Tenant`, geglaubt nur vom Gateway- bzw. Hauptschlüssel), nie der Schlüssel des Gateways selbst. Ein Agent bekommt also nie die Admin-Wurzeln. Beim Lesen gelten zusätzlich die Wurzeln des `origin_tenant` des Objekts.
+- Bis 01.12.2026 standen die Pfade des Kerns als Vorgabe im Code. Das galt auf jeder Instanz, auch auf Kundeninstanzen.
+- Die Pfade sind Projektdaten des Kunden. Sie gehören nie in die Config-API und nie in `tenants.json`.
+
+**Einrichten:**
+1. Wurzel in `tenant.yaml` eintragen und die Funktion in der Config-API einschalten (Config).
+2. Kundenlauf fahren.
+3. Registrieren per MCP `assets_register_reference(path=…)` (Vorgabe privat, ohne KI) oder REST `POST /storage/upload` mit `storage_mode=reference` und `reference_path`, ohne Datei.
+
+**Verhalten:**
+- Beim Registrieren speichert der Dienst sha256, mtime und Größe.
+- Bei jedem Lesen vergleicht er mit einem `stat`:
+  - **geändert:** neue Checksumme, Vorschaubilder verworfen, `reference_changed_at` gesetzt;
+  - **fehlt:** 410 `reference_missing`, das Objekt bleibt;
+  - **nicht lesbar:** 503 `reference_unreadable`.
+- `reference_state` (`ok`/`missing`) schreibt nur der Prüflauf. Ein nicht eingehängter Ordner sähe beim Lesen aus wie gelöscht.
+
+**Prüfen:**
+```bash
+set -a; . <env-datei der storage-api>; set +a
+sudo -u <dienstbenutzer> -E venv/bin/python scripts/reference_check.py [--tenant p3]
+```
+- Die Ausgabe hat je auffälligem Objekt eine JSON-Zeile (`changed`, `missing`, `restored`, `skipped`, `unreadable`, `refused`), dazu eine Zeile `summary`.
+- Eine Wurzel, die fehlt oder leer ist, wird übersprungen, nichts wird als fehlend markiert.
+- Gelöscht wird nie etwas.
+
+**Rückweg:**
+- Revert über den Release.
+- Das Drop-in am Kern bleibt stehen, auch der alte Code liest dieselben Variablen.
+- `reference_changed_at` ist eine nullbare Spalte, der alte Code ignoriert sie.
+- Zuletzt geprobt: noch nicht (folgt mit dem Release).
+
+**Grenzen:**
+- Ohne Datei-ID ist eine verschobene oder umbenannte Datei dasselbe wie eine fehlende. Man registriert sie neu.
+- Registrieren liest die Datei einmal ganz, bis `MAX_FILE_SIZE`.
+- Google Docs (native Dokumente) gibt es nicht als PDF. Dafür bräuchte es die Drive-API, die nicht gebaut ist.
+- Objekte von vor #4561 haben keine Ausgangswerte. Der erste Lesezugriff übernimmt sie ohne neue Checksumme, außer die Größe weicht ab.
