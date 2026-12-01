@@ -15,7 +15,9 @@ Secrets stay out: units reference `EnvironmentFile=` paths only
 `/etc/cloud-api-federation.env`).
 
 Not mirrored here: `storage-api.service` (main service), `storage-safety-worker`,
-`storage-embeddings-worker`.
+`storage-embeddings-worker`. Exception: `storage-api.service.d/70-reference-roots-4561.conf`
+(#4561) carries the reference roots of arkserver, which were defaults in the
+code until 01.12.2026. It must be on the host before a release with #4561.
 
 `celery-beat` was taken out on 30.11.2026 (#4426): it had no scheduled task,
 ran as root and is disabled on arkserver. Scheduled jobs of storage-api run

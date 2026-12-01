@@ -635,6 +635,7 @@ from storage.url_builder import build_share_url, build_storage_urls, get_base_ur
 from storage import abuse_check as _abuse  # #3329 (c)
 from storage import einstufung as _einstufung  # #3391 (6250 b)
 from storage import opencloud as _opencloud
+from storage import references as _references
 from admin import routes as admin_routes
 from tenancy.config import tenant_id_for_api_key, get_tenant_id, get_tenant_id_optional
 
@@ -2807,77 +2808,11 @@ async def upload_chunk(
 # in STORAGE_REFERENCE_ROOTS (colon-separated); a tenant key only the roots of
 # its own tenant in STORAGE_REFERENCE_TENANT_ROOTS ("tenant=/path;tenant=/p2").
 # The path is resolved first, so ".." or a symlink cannot escape a root.
-_DEFAULT_REFERENCE_ROOTS = (
-    "/mnt/mac-Daten2TB:/mnt/mac-daten2tb:/srv/cloudsync/data:"
-    "/mnt/backup-disk/drive:/var/code/comfyui/output"
-)
-# annasacher syncs her own cloudsync folder with her tenant key (334 objects).
-_DEFAULT_REFERENCE_TENANT_ROOTS = "annasacher=/srv/cloudsync/data/anna.sachersantana_at_gmail.com"
-
-
-def _resolve_roots(parts) -> list:
-    roots = []
-    for part in parts:
-        part = part.strip()
-        if part:
-            try:
-                roots.append(Path(part).resolve())
-            except (OSError, RuntimeError):
-                continue
-    return roots
-
-
-def _reference_roots(tenant: Optional[str] = None) -> list:
-    """Admin roots (tenant=None) or the roots one tenant key may use."""
-    if tenant is None:
-        return _resolve_roots(os.getenv("STORAGE_REFERENCE_ROOTS", _DEFAULT_REFERENCE_ROOTS).split(":"))
-    raw = os.getenv("STORAGE_REFERENCE_TENANT_ROOTS", _DEFAULT_REFERENCE_TENANT_ROOTS)
-    mine = []
-    for entry in raw.split(";"):
-        name, sep, path = entry.partition("=")
-        if sep and name.strip() == tenant:
-            mine.append(path)
-    return _resolve_roots(mine)
-
-
-def _read_roots_for(obj) -> list:
-    """Roots a stored reference may resolve into when it is READ: the operator
-    roots, the roots of the object's tenant and the OpenCloud roots (#2810)."""
-    roots = _reference_roots() + _reference_roots(getattr(obj, "tenant_id", None) or "")
-    try:
-        from storage import opencloud as _oc
-        roots += [_oc.views_root(), _oc.projects_root()]
-    except Exception:
-        pass
-    return roots
-
-
-def _reference_path_at_read(obj) -> Optional[Path]:
-    """The real file behind obj.reference_path, or None (#3043, Befund 116).
-
-    The roots were checked only at upload. A registered file later replaced by
-    a symlink (the roots include writable sync folders) made /media serve any
-    file www-data can read: storage.db, .env, other tenants' media. Resolve
-    now, require a regular file inside an allowed root, and hand back the
-    RESOLVED path so the response opens the checked file, not the link."""
-    # A relative reference_path is only a label (copy-mode sync scripts key
-    # their manifest by it); resolving it would depend on the service's cwd.
-    if not obj.reference_path or not Path(obj.reference_path).is_absolute():
-        return None
-    try:
-        real = Path(obj.reference_path).resolve(strict=True)
-    except (OSError, RuntimeError):
-        return None
-    try:
-        if not real.is_file():
-            return None
-    except OSError:
-        return None
-    for root in _read_roots_for(obj):
-        if real == root or root in real.parents:
-            return real
-    print(f"⚠️ reference_path of object {getattr(obj, 'id', '?')} resolves outside the allowed roots — refused")
-    return None
+# Roots and the read-time check live in storage.references (#4561); the old
+# names stay for callers and tests.
+_reference_roots = _references.reference_roots
+_read_roots_for = _references.read_roots_for
+_reference_path_at_read = _references.path_at_read
 
 
 def _check_reference_upload(storage_mode: Optional[str], reference_path: Optional[str],
@@ -2890,7 +2825,14 @@ def _check_reference_upload(storage_mode: Optional[str], reference_path: Optiona
     # _reference_path_at_read refuses relative paths (#3043 follow-up).
     if storage_mode != "reference" and not Path(reference_path).is_absolute():
         return
-    if _is_privileged_admin(current_user, db):
+    # #4561: behind the MCP gateway the verified home tenant of the caller
+    # decides (X-Caller-Tenant, believed only from the gateway or master key),
+    # never the gateway's own key: otherwise every agent would get the admin
+    # roots, or the gateway's tenant roots.
+    caller_tenant = _origin_tenant.trusted(db) if db is not None else None
+    if caller_tenant:
+        roots = _reference_roots(caller_tenant)
+    elif _is_privileged_admin(current_user, db):
         roots = _reference_roots()
     else:
         tenant = None
@@ -3526,6 +3468,8 @@ async def upload_file(
                 except Exception:
                     db.rollback()
 
+        if storage_mode == "reference":
+            _references.record_baseline(saved_obj, db)  # #4561
         _apply_level(db, saved_obj, visibility_level)  # #3329
         if is_public and _abuse.enforcing():
             await _abuse.request_public(db, saved_obj, "upload_public")
@@ -5033,7 +4977,17 @@ def get_media_variant(
     # checksum, so a new ETag, derivatives dropped). A file that is not where
     # the object points answers 404 file_missing, an unreadable one 503; the
     # state itself only changes in the folder sync. Never deletes.
-    if _opencloud.is_opencloud_object(obj):
+    if _references.is_path_reference(obj):
+        # Path reference (#4561): a changed file gets a new checksum and fresh
+        # derivatives, a vanished one answers 410 instead of a bare 404.
+        _ref = _references.check(obj, db, resolve=_reference_path_at_read)
+        if _ref.unreadable:
+            raise HTTPException(status_code=503, detail={
+                "error": "referenced file is not readable for storage", "code": "reference_unreadable"})
+        if _ref.missing:
+            raise HTTPException(status_code=410, detail={
+                "error": "referenced file is missing", "code": "reference_missing"})
+    elif _opencloud.is_opencloud_object(obj):
         _oc = _opencloud.refresh_reference(obj, db)
         if _oc.unreadable:
             raise HTTPException(status_code=503, detail={
