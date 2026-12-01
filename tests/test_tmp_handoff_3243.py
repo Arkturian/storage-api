@@ -49,3 +49,19 @@ def test_cleanup_dir_case_unchanged(monkeypatch, tmp_path):
     d = tmp_path / "ai_thumbs_3"; d.mkdir(); (d / "a.jpg").write_text("x")
     _cleanup()(str(d))
     assert not d.exists()
+
+
+def test_cleanup_logs_when_dir_cannot_be_removed(monkeypatch, tmp_path, caplog):
+    """#4522: a scratch dir the worker may not delete (created 2755 by
+    another user) must show up in the log, not vanish behind ignore_errors."""
+    import logging
+    monkeypatch.setenv("AI_SCRATCH_DIR", str(tmp_path))
+    d = tmp_path / "ai_images_11"; d.mkdir(); (d / "image.jpg").write_text("x")
+    d.chmod(0o555)
+    try:
+        with caplog.at_level(logging.WARNING, logger="storage.ai_status"):
+            _cleanup()(str(d))  # must not raise
+        assert d.exists()
+        assert any("ai_images_11" in r.getMessage() for r in caplog.records), caplog.text
+    finally:
+        d.chmod(0o755)
