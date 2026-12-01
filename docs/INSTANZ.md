@@ -110,3 +110,23 @@ Zuletzt geprobt: 30.11.2026 auf arkserver. Zurück auf 9410fa8 um 17:56:46Z, Hea
 **Rückweg:** Release zurück, ohne Migration. Danach liest jeder `is_service`-Schlüssel über `X-On-Behalf-Of` wieder die verschlüsselten Bytes der Person.
 
 Zuletzt geprobt: 01.12.2026 auf arkserver. Zurück auf a6b2f85 um 01:30:30Z, Health grün 01:30:35Z; wieder vor auf dfef76e um 01:30:35Z, Health grün 01:30:40Z. Kein Traceback im Journal.
+
+## Arbeitskopien für die KI-Prüfung (#4522)
+
+**Zweck:** Vor der Sicherheits- oder Bildprüfung legt storage-api eine verkleinerte Kopie an. Der Worker schickt deren Pfad an die api-ai.
+- Bilder: `<AI_SCRATCH_DIR>/ai_images_<id>/image.jpg`.
+- Video-Einzelbilder: `ai_thumbs_<id>`.
+- Vorgabe für `AI_SCRATCH_DIR` ist `/var/lib/storage-api/tmp-ai`. Am Kern ist es `/var/lib/storage-api-ai`, gesetzt per Drop-in `60-ai-scratch-3692.conf` in storage-api, storage-safety-worker und storage-ai-worker.
+
+**Abhängigkeit:** Die api-ai der Instanz muss diesen Ordner in `VISION_LOKALE_WURZELN` führen. Sonst endet jede Prüfung mit 422 `path_outside_allowed_roots` (oneal, #4439).
+
+**Aufräumen:**
+- Nach Erfolg löscht der Worker die Kopie.
+- Nach endgültigem Fehlschlag bleibt sie liegen, mit Absicht: für Retries und zum Nachsehen.
+- Kann der Worker eine Kopie nicht löschen, schreibt er seit #4522 eine Warnung `Failed to cleanup scratch dir …` ins Log. Typischer Grund: Der Ordner gehört einem anderen Benutzer und ist nicht gruppenschreibbar.
+
+**Wer von Hand nachreiht** (Skript als `storageapi`), setzt `umask 002`. Mit 022 entstehen Ordner mit 2755, die der Worker (`storageworker`) nicht löschen darf. So blieben am 22.11. 321 Kopien liegen.
+
+**Prüfen:** `find <AI_SCRATCH_DIR> -maxdepth 1 -name 'ai_*' -mmin +60` sollte nur Objekte mit `ai_safety_status=failed` liefern.
+
+**Rückweg:** Commit zurücknehmen. Dann wird nur die Warnung wieder still, am Verhalten ändert sich nichts.
