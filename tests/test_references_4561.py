@@ -160,6 +160,7 @@ def test_changed_file_new_checksum(env, monkeypatch):
 def test_missing_file_410_object_stays(env):
     _roots(env)
     f = env.ablage / "01_Vertrag.txt"
+    (env.ablage / "02_Plan.txt").write_bytes(b"bleibt")  # the root stays mounted and non-empty
     oid = _register(env, f).json()["id"]
     f.unlink()
     m = env.c.get(f"/storage/media/{oid}", headers=H)
@@ -251,3 +252,15 @@ def test_read_uses_origin_tenant_roots(env):
     assert references.path_at_read(obj) == f.resolve()
     obj.origin_tenant = None
     assert references.path_at_read(obj) is None
+
+
+def test_unmounted_root_is_503_not_410(env):
+    """Live finding 01.12.: a root that is not mounted made every file look deleted (410)."""
+    _roots(env)
+    f = env.ablage / "01_Vertrag.txt"
+    oid = _register(env, f).json()["id"]
+    f.unlink()  # the root is empty now, like an unmounted share
+    m = env.c.get(f"/storage/media/{oid}", headers=H)
+    assert m.status_code == 503, m.status_code
+    assert m.json()["detail"]["code"] == "reference_root_unavailable"
+    assert _obj(env, oid).reference_state == "ok"

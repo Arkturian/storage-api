@@ -61,7 +61,8 @@ def run(db, *, tenant=None, limit=None, out=sys.stdout) -> dict:
             else:
                 reason = None
                 res = references.check(obj, db, resolve=references.path_at_read, mark_missing=True)
-                status = ("unreadable" if res.unreadable else "missing" if res.missing else
+                status = ("unreadable" if res.unreadable else "skipped" if res.root_unavailable else
+                          "missing" if res.missing else
                           "refused" if res.refused else "restored" if res.restored else
                           "changed" if res.changed else "ok")
         summary[status] += 1
