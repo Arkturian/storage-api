@@ -129,4 +129,4 @@ Zuletzt geprobt: 01.12.2026 auf arkserver. Zurück auf a6b2f85 um 01:30:30Z, Hea
 
 **Prüfen:** `find <AI_SCRATCH_DIR> -maxdepth 1 -name 'ai_*' -mmin +60` sollte nur Objekte mit `ai_safety_status=failed` liefern.
 
-**Rückweg:** Commit zurücknehmen. Dann wird nur die Warnung wieder still, am Verhalten ändert sich nichts.
+**Rückweg:** Commit zurücknehmen. Dann wird nur die Warnung wieder still, am Verhalten ändert sich nichts. Die Worker laufen aus demselben Baum, werden vom Deploy-Skript aber nicht neu gestartet (#4523). Deshalb nach einem Vor- oder Rückschritt `storage-safety-worker`, `storage-ai-worker` und `celery-worker` von Hand neu starten. Zuletzt geprobt: 01.12.2026 auf arkserver. Zurück auf dfef76e um 06:27:06Z, Health grün um 06:27:11Z. Wieder vor auf d354482 um 06:27:11Z, Health grün um 06:27:16Z. Die Worker waren beide Male aktiv.
