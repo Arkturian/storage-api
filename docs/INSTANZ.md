@@ -171,6 +171,7 @@ Zuletzt geprobt: 01.12.2026 auf arkserver. Zurück auf a6b2f85 um 01:30:30Z, Hea
 - Bei jedem Lesen vergleicht er mit einem `stat`:
   - **geändert:** neue Checksumme, Vorschaubilder verworfen, `reference_changed_at` gesetzt;
   - **fehlt:** 410 `reference_missing`, das Objekt bleibt;
+  - **Wurzel fehlt oder ist leer** (nicht eingehängt): 503 `reference_root_unavailable`;
   - **nicht lesbar:** 503 `reference_unreadable`.
 - `reference_state` (`ok`/`missing`) schreibt nur der Prüflauf. Ein nicht eingehängter Ordner sähe beim Lesen aus wie gelöscht.
 
@@ -187,7 +188,7 @@ sudo -u <dienstbenutzer> -E venv/bin/python scripts/reference_check.py [--tenant
 - Revert über den Release.
 - Das Drop-in am Kern bleibt stehen, auch der alte Code liest dieselben Variablen.
 - `reference_changed_at` ist eine nullbare Spalte, der alte Code ignoriert sie.
-- Zuletzt geprobt: noch nicht (folgt mit dem Release).
+- Zuletzt geprobt: 01.12.2026 auf arkserver. Zurück auf 8ea25ab um 10:10:00Z, Health 200, Objekt 103963 (Wurzel nicht eingehängt) wie früher 404. Wieder vor auf 7e1acc1 um 10:10:05Z, Health 200, 103963 jetzt 503 `reference_root_unavailable`. Die Worker waren danach aktiv.
 
 **Grenzen:**
 - Ohne Datei-ID ist eine verschobene oder umbenannte Datei dasselbe wie eine fehlende. Man registriert sie neu.
