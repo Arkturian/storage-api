@@ -1,0 +1,123 @@
+"""Uploads of private accounts are always stored encrypted (Projekt 39, N1).
+
+storage-api sees no JWT. Who owns an upload it only learns from checked
+sources: the person of ``X-On-Behalf-Of`` (service keys only, ``auth.py``)
+and the agent or person scopes a key binds at upload (``grant_scope``:
+``cloud-session:<Agent>``, ``cloud-session-x:<hex name>``,
+``cloud-user:<storage user id>``). Whether one of them is private only the
+auth-api knows (I3, ``GET /api/v1/auth/users/privat``).
+
+Rules:
+  * One private owner makes the whole upload private.
+  * An answer that is missing, an error, a 404 (unknown or inactive) or an
+    owner that cannot be resolved is "unknown": the upload is refused with
+    503 ``privat_status_unbekannt``. Nothing is stored, never plaintext.
+  * Answers are cached for ``ttl`` seconds per owner; "unknown" is never
+    cached.
+  * Whether to ask at all is a switch of the instance (``Schalter``). Off
+    means: behave as before this package.
+"""
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass
+from typing import Awaitable, Callable, Dict, Iterable, List, Optional, Tuple
+
+Inhaber = Tuple[str, str]  # ("agent", name) or ("email", address)
+Abfrage = Callable[[str, str], Awaitable[bool]]
+Uhr = Callable[[], float]
+
+_SESSION = "cloud-session:"
+_SESSION_X = "cloud-session-x:"
+_USER = "cloud-user:"
+
+
+class PrivatStatusUnbekannt(Exception):
+    """The private status of an owner could not be established."""
+
+    def __init__(self, grund: str):
+        super().__init__(grund)
+        self.grund = grund
+
+
+def inhaber_aus_scopes(scopes: Iterable[str], email_fuer_user_id: Callable[[int], Optional[str]]) -> List[Inhaber]:
+    """Owners named by the scopes bound at upload. Other kinds (comm-message:,
+    chat:, project scopes) name no account and are skipped. A person or agent
+    scope that cannot be resolved raises PrivatStatusUnbekannt."""
+    out: List[Inhaber] = []
+    for scope in scopes:
+        s = scope.strip()
+        if s.startswith(_SESSION):
+            out.append(("agent", s[len(_SESSION):]))
+        elif s.startswith(_SESSION_X):
+            raw = s[len(_SESSION_X):]
+            try:
+                out.append(("agent", bytes.fromhex(raw).decode("utf-8")))
+            except (ValueError, UnicodeDecodeError):
+                raise PrivatStatusUnbekannt("agent scope not resolvable")
+        elif s.startswith(_USER):
+            raw = s[len(_USER):]
+            email = email_fuer_user_id(int(raw)) if raw.isdigit() else None
+            if not email:
+                raise PrivatStatusUnbekannt("person scope not resolvable")
+            out.append(("email", email))
+    return out
+
+
+@dataclass
+class _Eintrag:
+    privat: bool
+    bis: float
+
+
+class PrivatKonten:
+    """Answers "is this upload private?" with a short cache in front of the auth-api."""
+
+    def __init__(self, abfrage: Abfrage, *, ttl: float = 60.0, uhr: Uhr = time.monotonic):
+        self._abfrage = abfrage
+        self._ttl = ttl
+        self._uhr = uhr
+        self._cache: Dict[Inhaber, _Eintrag] = {}
+
+    async def ist_privat(self, art: str, wert: str) -> bool:
+        key = (art, wert.strip().lower() if art == "email" else wert.strip())
+        now = self._uhr()
+        hit = self._cache.get(key)
+        if hit is not None and hit.bis > now:
+            return hit.privat
+        privat = await self._abfrage(*key)  # raises PrivatStatusUnbekannt
+        self._cache[key] = _Eintrag(privat=bool(privat), bis=now + self._ttl)
+        return bool(privat)
+
+    async def upload_privat(self, inhaber: Iterable[Inhaber]) -> bool:
+        result = False
+        for art, wert in dict.fromkeys(inhaber):
+            if await self.ist_privat(art, wert):
+                result = True
+        return result
+
+
+def auth_api_abfrage(base_url: str, token_quelle: Callable[[], Awaitable[str]], *, timeout: float = 5.0) -> Abfrage:
+    """The real question to the auth-api (I3). 200 -> its ``privat``; 404 and
+    every other answer -> PrivatStatusUnbekannt."""
+    import httpx
+
+    async def abfrage(art: str, wert: str) -> bool:
+        try:
+            token = await token_quelle()
+        except Exception as exc:  # no identity or no token: unknown, reported upward
+            raise PrivatStatusUnbekannt(f"token {type(exc).__name__}")
+        try:
+            async with httpx.AsyncClient(timeout=timeout) as c:
+                r = await c.get(f"{base_url}/api/v1/auth/users/privat", params={art: wert},
+                                headers={"Authorization": f"Bearer {token}"})
+        except httpx.HTTPError as exc:
+            raise PrivatStatusUnbekannt(f"auth-api {type(exc).__name__}")
+        if r.status_code != 200:
+            raise PrivatStatusUnbekannt(f"auth-api http {r.status_code}")
+        try:
+            return bool(r.json()["privat"])
+        except (ValueError, KeyError, TypeError):
+            raise PrivatStatusUnbekannt("auth-api bad answer")
+
+    return abfrage
