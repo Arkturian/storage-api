@@ -190,30 +190,13 @@ async def _frames(obj) -> list:
     return frames
 
 
-_token_cache = {"token": None, "until": 0.0}
-
-
 async def _service_token() -> str:
-    """storage-api's own identity at auth-api (service:storage-api, rights
-    ai:jev and ai:decisions), client_credentials, cached until shortly before
-    expiry. Credentials from /etc/storage-api/ai-client.env (EnvironmentFile)."""
-    import time
-    if _token_cache["token"] and time.time() < _token_cache["until"]:
-        return _token_cache["token"]
-    cid = os.getenv("STORAGE_API_SERVICE_CLIENT_ID", "").strip()
-    sec = os.getenv("STORAGE_API_SERVICE_CLIENT_SECRET", "").strip()
-    url = os.getenv("STORAGE_API_SERVICE_TOKEN_URL", "").strip()
-    if not (cid and sec and url):
-        raise CheckUnavailable("no service identity")
+    """storage-api's own identity at auth-api (storage/service_identity.py)."""
+    from storage.service_identity import ServiceIdentityUnavailable, shared
     try:
-        async with httpx.AsyncClient(timeout=5) as c:
-            r = await c.post(url, data={"grant_type": "client_credentials", "client_id": cid, "client_secret": sec})
-        j = r.json()
-        tok = j["access_token"]
-        _token_cache.update(token=tok, until=time.time() + max(60, int(j.get("expires_in", 3600)) - 120))
-        return tok
-    except Exception as e:
-        raise CheckUnavailable(f"token {type(e).__name__}")
+        return await shared().token()
+    except ServiceIdentityUnavailable as e:
+        raise CheckUnavailable(str(e))
 
 
 async def _ask_frame(c, url: str, token: str, jpeg: bytes) -> dict:

@@ -2251,7 +2251,7 @@ def ensure_principal(
 
 
 @router.post("/upload-ticket")
-def create_upload_ticket(
+async def create_upload_ticket(
     request: Request,
     filename: Optional[str] = Query(None, description="Name the stored object should carry, e.g. 'photo.jpg'. For encrypted=true send it as X-Filename header instead (never in the URL)."),
     encrypted: bool = Query(False, description="#3230: store ciphertext only; implies private, no AI"),
@@ -2277,8 +2277,13 @@ def create_upload_ticket(
     import secrets as _secrets
 
     grant_scope = _check_upload_scope(grant_scope)
+    asked_encrypted = encrypted
+    if not encrypted and await _privat_pflicht(db, current_user, grant_scope):
+        encrypted = True  # Projekt 39 N1: a private account's upload is stored encrypted
     visibility_level = _check_level_request(visibility_level, private, encrypted)
-    filename = _resolve_upload_filename(filename, x_filename, encrypted)
+    # The name rule follows what the caller asked for: a name already sent in
+    # the URL is taken as it is (refusing would not take it out of the log).
+    filename = _resolve_upload_filename(filename, x_filename, asked_encrypted)
     if encrypted:
         _require_encryption_ready()
     _purge_expired_tickets()
@@ -2679,8 +2684,12 @@ async def upload_chunk(
     Returns {received, missing} while incomplete, and the storage object once done.
     """
     grant_scope = _check_upload_scope(grant_scope)
+    asked_encrypted = encrypted
+    if (not encrypted and upload_id not in _UPLOAD_CHUNKS
+            and await _privat_pflicht(db, current_user, grant_scope)):
+        encrypted = True  # Projekt 39 N1; later chunks follow the session
     visibility_level = _check_level_request(visibility_level, private, encrypted)
-    filename = _resolve_upload_filename(filename, x_filename, encrypted)
+    filename = _resolve_upload_filename(filename, x_filename, asked_encrypted)
     if encrypted:
         _require_encryption_ready()
     import base64 as _b64
@@ -2873,6 +2882,57 @@ def _check_encrypted_upload(storage_mode, reference_path, external_uri, hls_resu
     if file is None:
         raise HTTPException(status_code=400, detail={
             "error": "encrypted uploads need the file bytes", "code": "encrypted_needs_bytes"})
+
+
+def _upload_inhaber(db, current_user, grant_scope: Optional[str], owner_email: Optional[str]):
+    """Projekt 39 N1: the accounts an upload belongs to, from checked sources
+    only: the person of X-On-Behalf-Of, an owner_email, and the agent or
+    person scopes bound at upload. Raises PrivatStatusUnbekannt when a person
+    or agent scope cannot be resolved."""
+    from storage.privat import inhaber_aus_scopes
+    inhaber = []
+    if getattr(current_user, "_storage_on_behalf_of", False) and getattr(current_user, "email", None):
+        inhaber.append(("email", current_user.email))
+    if owner_email:
+        inhaber.append(("email", owner_email))
+
+    def email_fuer(user_id: int):
+        row = db.query(User.email).filter(User.id == user_id).first()
+        return row[0] if row else None
+
+    inhaber += inhaber_aus_scopes([s for s in (grant_scope or "").split(",") if s.strip()], email_fuer)
+    return inhaber
+
+
+async def _privat_pflicht(db, current_user, grant_scope: Optional[str], owner_email: Optional[str] = None) -> bool:
+    """True when the upload belongs to a private account and must be stored
+    encrypted. Unknown status: 503 privat_status_unbekannt, nothing stored."""
+    from storage import privat as _privat
+    try:
+        return await _privat.tor().verschluesseln_pflicht(
+            _upload_inhaber(db, current_user, grant_scope, owner_email))
+    except _privat.PrivatStatusUnbekannt as exc:
+        import logging
+        logging.getLogger("gunicorn.error").warning("privat_status_unbekannt: %s", exc.grund)
+        raise HTTPException(status_code=503, detail={
+            "error": "whether this upload belongs to a private account cannot be established right now; nothing was stored",
+            "code": "privat_status_unbekannt"})
+
+
+async def _privat_ersetzen_pruefen(db, current_user, obj) -> None:
+    """Projekt 39 N1: new bytes for an unencrypted object of a private account
+    would be plaintext; refuse (422). Encrypted objects re-encrypt on their own path."""
+    if getattr(obj, "encrypted", False):
+        return
+    row = db.query(User.email).filter(User.id == obj.owner_user_id).first()
+    if await _privat_pflicht(db, current_user, None, row[0] if row else None):
+        raise _privat_unverschluesselt("replacing the bytes of an unencrypted object")
+
+
+def _privat_unverschluesselt(was: str) -> HTTPException:
+    return HTTPException(status_code=422, detail={
+        "error": f"this upload belongs to a private account and is stored encrypted only; {was} cannot be encrypted",
+        "code": "privat_konto_unverschluesselt"})
 
 
 def _key_may_attach_hls(api_key: Optional[str], db) -> bool:
@@ -3071,6 +3131,18 @@ async def upload_file(
     tenant_id: Optional[str] = Depends(get_tenant_id),
 ):
     await _check_ingest_upload(request, db)
+    if not encrypted and await _privat_pflicht(db, current_user, _check_upload_scope(grant_scope), owner_email):
+        # Projekt 39 N1: a private account's upload is always stored encrypted,
+        # whatever the caller asked for. Ways that cannot be encrypted are refused.
+        if storage_mode != "copy" or reference_path or external_uri:
+            raise _privat_unverschluesselt(f"storage_mode={storage_mode}")
+        if hls_result or reference_id:
+            raise _privat_unverschluesselt("an HLS result")
+        if owner_email:
+            raise _privat_unverschluesselt("an upload for another owner (owner_email)")
+        if file is None:
+            raise _privat_unverschluesselt("a path-only upload")
+        encrypted = True
     if encrypted:
         _check_encrypted_upload(storage_mode, reference_path, external_uri, hls_result, reference_id,
                                 owner_email, file)
@@ -3573,6 +3645,9 @@ async def fetch_and_store_remote(
     tenant_id: str = Depends(get_tenant_id),
 ):
     _fetch_scope = _check_upload_scope(payload.grant_scope)
+    if await _privat_pflicht(db, current_user, _fetch_scope, payload.owner_email):
+        # Projekt 39 N1: /fetch stores what a remote server sends, unencrypted.
+        raise _privat_unverschluesselt("a remote fetch")
     payload.visibility_level = _check_level_request(payload.visibility_level, payload.private)
     if payload.visibility_level:
         payload.is_public = False  # #3329
@@ -7280,6 +7355,7 @@ async def replace_object_image(
     if not obj or (not privileged and (obj.tenant_id != tenant_id or obj.owner_user_id != current_user.id)):
         raise HTTPException(status_code=404, detail="Not found")
     _refuse_encrypted(obj)
+    await _privat_ersetzen_pruefen(db, current_user, obj)
     data = await file.read()
     is_image = (
         data[:3] == b"\xff\xd8\xff"            # JPEG
@@ -7624,6 +7700,7 @@ async def replace_file(
     ).first()
     if not obj or (obj.owner_user_id != current_user.id and not _is_privileged_admin(current_user, db)):
         raise HTTPException(status_code=404, detail="Not found or forbidden")
+    await _privat_ersetzen_pruefen(db, current_user, obj)
 
     data = await file.read()
     if getattr(obj, "encrypted", False):

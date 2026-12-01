@@ -121,3 +121,51 @@ def auth_api_abfrage(base_url: str, token_quelle: Callable[[], Awaitable[str]], 
             raise PrivatStatusUnbekannt("auth-api bad answer")
 
     return abfrage
+
+
+class PrivatTor:
+    """One question per upload: must it be stored encrypted?
+
+    ``schalter()`` says whether the instance checks at all (Config-API,
+    ``funktion.private_konten``). Off: False without asking. On: True when
+    an owner is private; raises PrivatStatusUnbekannt when that cannot be
+    established."""
+
+    def __init__(self, konten: PrivatKonten, schalter: Callable[[], bool]):
+        self._konten = konten
+        self._schalter = schalter
+
+    async def verschluesseln_pflicht(self, inhaber: Iterable[Inhaber]) -> bool:
+        inhaber = list(inhaber)
+        if not inhaber or not self._schalter():
+            return False
+        return await self._konten.upload_privat(inhaber)
+
+
+_tor: Optional[PrivatTor] = None
+
+
+def tor() -> PrivatTor:
+    """The process-wide gate, wired from the environment on first use."""
+    global _tor
+    if _tor is None:
+        from storage.config_fakten import Schnappschuss, private_konten_pruefen
+        from storage.service_identity import ServiceIdentityUnavailable, shared
+
+        ident = shared()
+
+        async def token() -> str:
+            return await ident.token()
+
+        try:
+            base = ident.auth_api_base
+        except ServiceIdentityUnavailable:
+            base = ""
+
+        async def ohne_identitaet(art: str, wert: str) -> bool:
+            raise PrivatStatusUnbekannt("no service identity")
+
+        abfrage = auth_api_abfrage(base, token) if base else ohne_identitaet
+        snap = Schnappschuss.from_env()
+        _tor = PrivatTor(PrivatKonten(abfrage), lambda: private_konten_pruefen(snap))
+    return _tor
