@@ -4984,6 +4984,10 @@ def get_media_variant(
         if _ref.unreadable:
             raise HTTPException(status_code=503, detail={
                 "error": "referenced file is not readable for storage", "code": "reference_unreadable"})
+        if _ref.root_unavailable:
+            raise HTTPException(status_code=503, detail={
+                "error": "the folder of the referenced file is not available (not mounted?)",
+                "code": "reference_root_unavailable"})
         if _ref.missing:
             raise HTTPException(status_code=410, detail={
                 "error": "referenced file is missing", "code": "reference_missing"})

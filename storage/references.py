@@ -139,6 +139,7 @@ class CheckResult:
     restored: bool = False
     unreadable: bool = False
     refused: bool = False
+    root_unavailable: bool = False
 
 
 def is_path_reference(obj) -> bool:
@@ -194,6 +195,11 @@ def check(obj, db, *, resolve: Callable[[object], Optional[Path]], now: Optional
     if real is None:
         state = _probe(stored)
         if state == "gone":
+            root = root_of(obj)
+            if root is None or not root_present(root):
+                # An unmounted share or a vanished root is not a deleted file.
+                res.root_unavailable = True
+                return res
             res.missing = True
             if mark_missing and getattr(obj, "reference_state", None) != STATE_MISSING:
                 obj.reference_state = STATE_MISSING
