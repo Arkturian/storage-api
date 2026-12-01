@@ -4294,6 +4294,14 @@ def _encrypted_read_allowed(obj, current_user, db, signed: bool) -> None:
         return
     if current_user is None:
         raise HTTPException(status_code=401, detail={"error": "authentication required", "code": "auth_required"})
+    if getattr(current_user, "_storage_on_behalf_of", False):
+        # #4515: X-On-Behalf-Of makes a service act AS the person, so the owner
+        # check below would hand any is_service key the person's plaintext.
+        # A service may store for her, never read back; she reads with her own
+        # key or through a signed link (cloud-api falls back to one on 403).
+        raise HTTPException(status_code=403, detail={
+            "error": "encrypted objects are not served on behalf of a person; use a signed link",
+            "code": "encrypted_on_behalf_denied"})
     if _is_public_default_master(current_user) or getattr(obj, "owner_user_id", None) != current_user.id:
         raise HTTPException(status_code=403, detail={"error": "This object is private", "code": "private_media"})
     if not _shared_owner_direct_ok(obj, current_user, db):

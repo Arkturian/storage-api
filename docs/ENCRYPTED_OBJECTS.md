@@ -12,7 +12,7 @@ Dieses Dokument beschreibt den Code und den Betrieb. Der Code ist **ohne Konfigu
 | Multipart | `POST /storage/upload` mit `encrypted=true` (Form), optional `grant_scope`, `ttl_hours` |
 | Ticket | `POST /storage/upload-ticket?encrypted=true` mit Header `X-Filename: <percent-encoded UTF-8>`; `filename` in der URL wird mit 400 abgelehnt |
 | Chunks | `POST /storage/upload-chunk?...&encrypted=true` mit `X-Filename` |
-| Lesen | `GET /storage/media/{id}`: Eigentümer oder signierter Link, ein Range-Bereich, `HEAD`, `If-None-Match` |
+| Lesen | `GET /storage/media/{id}`: Eigentümer mit eigenem Schlüssel oder signierter Link, ein Range-Bereich, `HEAD`, `If-None-Match`. Ein Dienstschlüssel mit `X-On-Behalf-Of` bekommt keine Bytes (403 `encrypted_on_behalf_denied`, #4515): Er darf für die Person hochladen, aber nicht zurücklesen. |
 | Signieren | `POST /storage/sign` deckelt verschlüsselte Objekte auf 300 s (`ttl: 300`, `encrypted: true` im Item) |
 | Ersetzen | `PUT /storage/files/{id}`: frischer DEK, Name bleibt |
 
