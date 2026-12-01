@@ -100,3 +100,13 @@ Projekt 43 schreibt `cloud-user:<sub_uuid>`. Gemeint ist `cloud-user:<storage-be
 Zuletzt geprobt: 30.11.2026 auf arkserver. Zurück auf 9410fa8 um 17:56:46Z, Health grün 17:57:06Z; wieder vor auf bc6408f um 17:57:13Z, Health grün 17:57:18Z. Danach war die Reservierung wieder aktiv (cloud-api-Signierschlüssel auf `chat:` 403 `scope_reserved`). Für 6725/I2: zurück auf bc6408f um 18:12:34Z, Health grün 18:12:39Z; wieder vor auf a6b2f85 um 18:12:39Z, Health grün 18:12:44Z; danach `aufgabe:` für den cloud-api-Signierschlüssel 403 `scope_reserved`.
 
 **Grenzen:** `/kg/search` beachtet keine Bindungen. Anhänge über Instanzgrenzen gehen nur über die Brücke (Projekt 37, Stufe B).
+
+### Verschlüsselte Bytes nicht im Auftrag (#4515)
+
+**Zweck:** Ein Dienstschlüssel mit `X-On-Behalf-Of` handelt als die Person. Er darf für sie verschlüsselt hochladen, ihre verschlüsselten Bytes bekommt er aber nicht: `GET`/`HEAD /storage/media/{id}` liefert 403 `encrypted_on_behalf_denied`. Die Person liest mit ihrem eigenen Schlüssel oder über einen signierten Link. cloud-api fällt bei 403 von selbst auf den signierten Link zurück. Es gibt keine Konfiguration und keinen Schalter.
+
+**Prüfen:** `tests/test_encrypted_on_behalf_4515.py` (am Stand davor rot: 200 bzw. 206).
+
+**Rückweg:** Release zurück, ohne Migration. Danach liest jeder `is_service`-Schlüssel über `X-On-Behalf-Of` wieder die verschlüsselten Bytes der Person.
+
+Zuletzt geprobt: 01.12.2026 auf arkserver. Zurück auf a6b2f85 um 01:30:30Z, Health grün 01:30:35Z; wieder vor auf dfef76e um 01:30:35Z, Health grün 01:30:40Z. Kein Traceback im Journal.
