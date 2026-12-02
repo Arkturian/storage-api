@@ -3205,7 +3205,9 @@ async def upload_file(
         _check_encrypted_upload(storage_mode, reference_path, external_uri, hls_result, reference_id,
                                 owner_email, file)
     _check_reference_upload(storage_mode, reference_path, current_user, db)
-    _ki_recht.pruefen(request, db, verlangt=not encrypted and _ki_recht.modus_kostet(ai_mode))  # #4763
+    # #4763: legacy analyze=true means safety, which costs like the rest (M2)
+    _ki_recht.pruefen(request, db, verlangt=not encrypted and (
+        _ki_recht.modus_kostet(ai_mode) or (bool(analyze) and not skip_ai_safety)))
     visibility_level = _check_level_request(visibility_level, private, encrypted)
     if visibility_level:
         is_public = False  # #3329: a level is never public
@@ -3913,7 +3915,9 @@ async def fetch_and_store_remote(
 
         from storage.service import enqueue_ai_safety_and_transcoding
         try:
-            await enqueue_ai_safety_and_transcoding(saved_obj)
+            # #4763 M1: without ai_mode the enqueue defaulted to "full", so every
+            # fetch queued a paid analysis, analyze=false included.
+            await enqueue_ai_safety_and_transcoding(saved_obj, ai_mode="full" if payload.analyze else "none")
         except Exception:
             pass
 

@@ -103,11 +103,28 @@ def test_narrowed_upload_without_right_is_refused_and_stores_nothing(env, mode):
     assert _count(eng) == 0 and calls == []
 
 
-@pytest.mark.parametrize("mode", ["none", "safety"])
-def test_free_modes_need_no_right(env, mode):
+def test_none_needs_no_right(env):
     c, _, calls = env
-    r = _upload(c, GATEWAY, RESTRICT, ai_mode=mode, name=f"{mode}.bin")
+    r = _upload(c, GATEWAY, RESTRICT, ai_mode="none", name="none.bin")
     assert r.status_code == 200, r.text
+
+
+def test_safety_needs_the_right_too(env):
+    """M2 (Cloud-Security): safety is safety-only for images alone; video,
+    audio and text run the full analysis, so safety costs like the rest."""
+    c, eng, calls = env
+    r = _upload(c, GATEWAY, RESTRICT, ai_mode="safety", name="safety.bin")
+    assert r.status_code == 403, r.text
+    assert _count(eng) == 0 and calls == []
+
+
+def test_legacy_analyze_flag_needs_the_right(env):
+    c, eng, _ = env
+    r = c.post("/storage/upload", headers={"X-API-KEY": GATEWAY, **RESTRICT},
+               data={"context": "t", "private": "true", "reuse_existing": "false", "analyze": "true"},
+               files={"file": ("legacy.bin", b"payload-4763-legacy", "application/octet-stream")})
+    assert r.status_code == 403, r.text
+    assert _count(eng) == 0
 
 
 def test_right_from_gateway_key_lets_vision_through(env):
@@ -224,3 +241,58 @@ def test_explicit_analysis_with_right_is_not_refused_by_the_right(env, monkeypat
     monkeypatch.setattr(routes, "analyze_content", _fake)
     r = c.post(f"/storage/objects/{oid}/analyze", headers={"X-API-KEY": GATEWAY, **RESTRICT, **RECHT})
     assert _code(r) != "ki_analyse_recht_fehlt", r.text
+
+
+def _fake_client(body=b"\x89PNG\r\n\x1a\n" + b"0" * 64):
+    import httpx
+
+    def handler(request):
+        return httpx.Response(200, content=body, headers={"content-type": "image/png"})
+    return lambda **kw: httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+
+@pytest.mark.parametrize("analyze,expected", [(False, "none"), (True, "full")])
+def test_fetch_queues_analysis_only_when_asked(env, monkeypatch, analyze, expected):
+    """M1 (Cloud-Security): /fetch called the enqueue without ai_mode, whose
+    default is "full", so analyze=false still queued a paid analysis."""
+    from storage import safe_fetch
+    import storage.routes as routes
+
+    async def _no_sync_analysis(*a, **k):
+        return {}
+
+    monkeypatch.setattr(safe_fetch, "check_url", lambda url: url)
+    monkeypatch.setattr(safe_fetch, "safe_async_client", _fake_client())
+    monkeypatch.setattr(routes, "analyze_content", _no_sync_analysis)
+    c, _, calls = env
+    r = c.post("/storage/fetch", headers={"X-API-KEY": PLAIN},
+               json={"url": "https://bilder.example.org/x.png", "analyze": analyze})
+    assert r.status_code == 200, r.text
+    assert calls == [expected]
+
+
+def test_audio_only_webm_queues_nothing_with_ai_mode_none(tmp_path, monkeypatch):
+    """M2: the audio-only WebM branch enqueued the analysis without checking ai_mode."""
+    import asyncio
+    import types
+    from types import SimpleNamespace
+    from storage import service
+
+    delays = []
+    fake = types.ModuleType("tasks.ai_analysis")
+    for name in ("process_safety_check_only", "process_vision_analysis_only", "process_image_analysis",
+                 "process_video_analysis", "process_text_analysis"):
+        setattr(fake, name, SimpleNamespace(delay=lambda *a, _n=name: delays.append(_n)))
+    monkeypatch.setitem(sys.modules, "tasks.ai_analysis", fake)
+    f = tmp_path / "a.webm"
+    f.write_bytes(b"\x1a\x45\xdf\xa3" + b"0" * 64)
+    monkeypatch.setattr(service, "_is_audio_only_webm_helper", lambda p: True)
+    monkeypatch.setattr(service.generic_storage, "absolute_path_for_key", lambda key, tenant=None: f)
+    monkeypatch.setenv("AI_SCRATCH_DIR", str(tmp_path / "ai"))
+    for mode, expected in (("none", []), ("full", ["process_text_analysis"])):
+        delays.clear()
+        obj = SimpleNamespace(id=4763, mime_type="video/webm", object_key="a.webm", context="t",
+                              original_filename="a.webm", encrypted=False, metadata_json={},
+                              tenant_id="arkturian", storage_mode="copy", external_uri=None)
+        asyncio.run(service.enqueue_ai_safety_and_transcoding(obj, db=None, ai_mode=mode))
+        assert delays == expected, (mode, delays)

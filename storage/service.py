@@ -2005,8 +2005,9 @@ async def enqueue_ai_safety_and_transcoding(storage_obj, db=None, skip_ai_safety
         elif storage_obj.mime_type and storage_obj.mime_type.startswith("video/"):
             # Check if this is actually an audio-only WebM file
             if storage_obj.mime_type == "video/webm" and _is_audio_only_webm_helper(file_path):
-                # Process as audio instead of video
-                _enqueue_ai_task(storage_obj.id, "audio", str(file_path), storage_obj.original_filename, ai_mode)
+                # Process as audio instead of video (#4763 M2: only when analysis was asked for)
+                if ai_mode != "none":
+                    _enqueue_ai_task(storage_obj.id, "audio", str(file_path), storage_obj.original_filename, ai_mode)
                 if temp_file_for_external is not None and file_path == temp_file_for_external:
                     external_handed_off = True  # #3243: the worker reads and removes it
                 print(f"--- SUCCESS: Audio-only WebM queued for AI transcription: {file_path}")

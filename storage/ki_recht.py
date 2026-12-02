@@ -19,9 +19,11 @@ gets 403 `ki_analyse_recht_fehlt` before anything is stored or queued.
 Requests without the restriction (a service with its own key, the master key,
 the superadmin through the gateway) are judged as before.
 
-`none` and `safety` stay free: safety is the protective check, and the
-gateway already turns safety into none for assets_upload. Any other value of
-ai_mode counts as paid (fail closed for unknown values).
+Only `none` is free. `safety` was free at first, but it is a safety-only
+check for images alone: for video, audio and text the pipeline runs the full
+analysis (process_video_analysis / process_text_analysis plus embedding),
+Cloud-Security 02.12.2026, M2. The gateway already turns safety into none for
+assets_upload. Any other value of ai_mode counts as paid (fail closed).
 """
 from __future__ import annotations
 
@@ -31,7 +33,7 @@ from fastapi import HTTPException
 
 HEADER = "x-caller-ki-analyse"
 RECHT = "storage:ki:analyse"
-FREIE_MODI = frozenset({"", "none", "safety"})
+FREIE_MODI = frozenset({"", "none"})
 
 
 def modus_kostet(ai_mode: Optional[str]) -> bool:

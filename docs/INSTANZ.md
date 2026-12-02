@@ -280,11 +280,11 @@ Antwort 201 `{id, kopie_von, encrypted: false, created: true}`. Gibt es die Kopi
 **Regel** (`storage/ki_recht.py`):
 - Für eingeschränkte Anfragen mit `X-Grant-Scope-Restrict` (über das Gateway, nicht als Superadmin) gilt: Wer KI anfordert, braucht `X-Caller-Ki-Analyse: 1`. Den Kopf glaubt storage-api nur einem aktiven Schlüssel mit `may_assert_scope` (Gateway-Schlüssel) oder dem Master. Sonst gibt es **403 `ki_analyse_recht_fehlt`**, bevor etwas gespeichert oder eingereiht wird.
 - **KI anfordern** heißt:
-  - `ai_mode` außer `none`/`safety` bei `/upload`, `/upload-ticket` (geprüft beim Anlegen des Tickets) und `/upload-chunk`;
+  - `ai_mode` außer `none` bei `/upload`, `/upload-ticket` (geprüft beim Anlegen des Tickets) und `/upload-chunk`, auch das alte `analyze=true` bei `/upload`;
   - `analyze=true` bei `/fetch`;
   - `/objects/{id}/analyze` und `/analyze-async/{id}`.
 - **Frei bleiben:**
-  - `none` und `safety` (die Schutzprüfung);
+  - `none`. `safety` braucht das Recht ebenfalls: Nur bei Bildern ist es eine reine Schutzprüfung, bei Video, Audio und Text läuft die volle Analyse samt Einbettung (Cloud-Security, 02.12.2026);
   - verschlüsselte Uploads, denn sie bekommen nie KI;
   - Anfragen ohne Einschränkung, also Dienstschlüssel für sich selbst, Master und Superadmin.
 - **Wann das Gateway den Kopf setzt:** Es setzt ihn, wenn das geprüfte JWT `storage:ki:analyse` trägt oder den ganzen Storage-Server deckt (`mcp:storage:*`, `mcp:*:*`, `mcp:*`, `*`). Das hat AuthAPI am 02.12.2026 festgelegt.
@@ -292,6 +292,10 @@ Antwort 201 `{id, kopie_von, encrypted: false, created: true}`. Gibt es die Kopi
 **Konfiguration:** keine. Das Recht `storage:ki:analyse` steht im Katalog der auth-api (Klasse GELD).
 
 **Prüfen:** `tests/test_ki_recht_4763.py`. Am Kern: Ein agent-base-Token über das Gateway mit `ai_mode=vision` ergibt 403, ein developer-Token kommt durch.
+
+**Mitbehoben:**
+- `/fetch` reihte ohne `ai_mode` ein, also mit der Vorgabe `full`. Damit lief auch bei `analyze=false` eine bezahlte Analyse, für jeden Aufrufer. Jetzt gilt `none`, außer bei `analyze=true`.
+- Der Zweig für Audio-WebM reihte die Analyse auch bei `ai_mode=none` ein.
 
 **Rückweg:** storage-api auf den Stand vor #4763 zurückstellen; damit ist die Sperre aus. Kopf und Recht schaden ohne die Sperre nicht.
 
