@@ -349,6 +349,11 @@ class KeyWrapper(abc.ABC):
         """Return (dek, rewrapped_blob_or_None). A KMS that re-encrypts under its
         newest key version on decrypt hands the new blob back for a lazy rewrap."""
 
+    def credential_present(self) -> bool:
+        """Whether the backend's own credential is there, without calling it.
+        Backends without a separate credential are always ready."""
+        return True
+
 
 class LocalTestKeyWrapper(KeyWrapper):
     """AES-GCM with a local key. For tests and dev instances only; refuses to
@@ -398,6 +403,13 @@ class ScalewayKeyWrapper(KeyWrapper):
     def kid(self) -> str:
         return f"scw:{self.region}:{self.key_id}"
 
+    def credential_present(self) -> bool:
+        try:
+            self._token()
+        except EncryptionUnavailable:
+            return False
+        return True
+
     def _token(self) -> str:
         if not self.token_path or not self.token_path.is_file():
             raise EncryptionUnavailable("KMS credential not present")
@@ -445,6 +457,12 @@ class EncryptionConfig:
     @property
     def ready(self) -> bool:
         return self.wrapper is not None and self.recovery_public is not None
+
+    @property
+    def serving(self) -> bool:
+        """6701/N2: ready AND the backend credential is present. What /health
+        reports as encryption_ready; never calls the KMS, never shows a value."""
+        return self.ready and self.wrapper.credential_present()
 
 
 def load_config() -> EncryptionConfig:

@@ -534,7 +534,12 @@ STARTUP_COMMIT = _read_startup_commit(_Path(__file__).resolve().parent)
 
 @app.get("/health")
 def health():
-    return {"status": "healthy", "service": "storage-api", "commit": STARTUP_COMMIT}
+    # 6701/N2: encryption_ready is the only fact about encryption shown here, a
+    # boolean (Config measures storage_kms: bereit from it). No backend, key id
+    # or credential detail, and no KMS call: health stays cheap.
+    from storage.encryption import load_config as _load_encryption_config
+    return {"status": "healthy", "service": "storage-api", "commit": STARTUP_COMMIT,
+            "encryption_ready": _load_encryption_config().serving}
 
 if __name__ == "__main__":
     import uvicorn

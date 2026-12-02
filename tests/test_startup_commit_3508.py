@@ -75,6 +75,9 @@ def test_health_reports_startup_commit(monkeypatch):
     monkeypatch.setattr(main, "STARTUP_COMMIT", SHA)
     r = TestClient(main.app).get("/health")
     assert r.status_code == 200
-    assert r.json() == {"status": "healthy", "service": "storage-api", "commit": SHA}
+    body = r.json()
+    # 6701/N2 added encryption_ready (a bare boolean, own test); nothing else.
+    assert isinstance(body.pop("encryption_ready"), bool)
+    assert body == {"status": "healthy", "service": "storage-api", "commit": SHA}
     monkeypatch.setattr(main, "STARTUP_COMMIT", None)
     assert TestClient(main.app).get("/health").json()["commit"] is None
