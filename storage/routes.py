@@ -1255,11 +1255,16 @@ async def kg_health_check(
     and statistics for the authenticated tenant's collection.
     """
     try:
-        from knowledge_graph.pipeline import kg_pipeline
         import os
+        # #4830: never import knowledge_graph.pipeline here. It imports
+        # embedding_service, which builds the OpenAI client at import time, so
+        # without a key the route crashed before reaching the degraded branch.
+        # The vector store alone gives the same numbers as pipeline.get_stats.
+        from knowledge_graph.vector_store import get_vector_store
 
-        stats = kg_pipeline.get_stats(tenant_id=tenant_id)
         openai_configured = bool(os.getenv("OPENAI_API_KEY"))
+        _store = get_vector_store(tenant_id=tenant_id)
+        stats = {"total_embeddings": _store.count(), "collection": _store.collection_name}
 
         # Import ONLY when configured: embedding_service builds an OpenAI client
         # at import time and raises "Missing credentials" without a key. That

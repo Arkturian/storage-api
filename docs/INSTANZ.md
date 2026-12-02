@@ -330,3 +330,14 @@ Welche Wege der Freigabe-Host ausliefert, legt der nginx-vhost fest, nicht die s
   - Ein 404 als text/html kommt von nginx und belegt nichts.
 
 **Rückweg:** Revert. Dann gilt allein die Variable.
+
+## Wissensgraph prüfen (#4830)
+
+**Prüfen:** `GET /storage/kg/health` mit einem Schlüssel der Instanz.
+- **Ohne `OPENAI_API_KEY`:** 200 mit `status: degraded` und `openai_configured: false`. `detail` sagt dann, dass Einbettung und semantische Suche fehlen, Ablage, Auslieferung und Varianten aber gehen. Auf Kundeninstanzen ohne Schlüssel ist das der Normalfall, kein Fehler.
+- **Mit Schlüssel:** `status: healthy` mit Modell und Dimensionen.
+- **`status: unhealthy` mit `error`:** Die Vektorablage selbst ist nicht erreichbar.
+
+Die Zahlen kommen direkt aus der Vektorablage. Das Modul mit dem OpenAI-Client wird nur mit Schlüssel geladen; vorher scheiterte der Aufruf ohne Schlüssel schon beim Import.
+
+**Rückweg:** Revert.
