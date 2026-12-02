@@ -31,6 +31,7 @@ PROJECT = "k-project-3631"
 YOUTUBE = "k-youtube-3958"
 CLOUD = "k-cloud-node-4157"
 CHAT = "k-chat-signer-6689"
+KI = "k-ki-ablage-6701"
 CANVAS = "project-api:canvas"
 AGENT = "cloud-session:Goliath"
 OTHER = "cloud-session:Martin"
@@ -59,9 +60,11 @@ EXPECTED = {
                    ("GET", "/storage/media/1")},
     P.CHAT_SIGNER: {("POST", "/storage/sign"), ("POST", "/storage/grants/share"),
                     ("POST", "/storage/grants/unshare"), ("POST", "/storage/grants/drop")},
+    P.KI_ABLAGE: {("POST", "/storage/upload")},
 }
 KEY_OF = {P.PORTAL_SIGNER: PORTAL, P.POST_SIGNER: POST, P.INGEST: INGEST, P.PROJECT_UPLOADER: PROJECT,
-          P.YOUTUBE_UPLOADER: YOUTUBE, P.CLOUD_NODE: CLOUD, P.CHAT_SIGNER: CHAT}
+          P.YOUTUBE_UPLOADER: YOUTUBE, P.CLOUD_NODE: CLOUD, P.CHAT_SIGNER: CHAT,
+          P.KI_ABLAGE: KI}
 
 
 def _all_endpoints():
@@ -111,6 +114,8 @@ def env(tmp_path, monkeypatch):
         TenantAPIKey(api_key=CHAT, tenant_id="david", label="content-api chat", is_active=True,
                      sign_tenants="david", sign_scopes="chat:*", publish_families="chat",
                      route_profile=P.CHAT_SIGNER),
+        TenantAPIKey(api_key=KI, tenant_id="david", label="api-ai ki-ablage", is_active=True,
+                     is_service=True, route_profile=P.KI_ABLAGE),
         TenantAPIKey(api_key=UNKNOWN, tenant_id="david", label="x", is_active=True, sign_tenants="david",
                      route_profile="no-such-profile"),
     ])

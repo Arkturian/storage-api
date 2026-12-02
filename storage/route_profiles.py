@@ -27,6 +27,11 @@ Who holds which profile (read from the callers' code, 21.11.2026):
                  publishes a person's or an agent's own file to one chat:<kanal-id>,
                  unbinds it again, drops a deleted channel's bindings and is the
                  only key that signs chat: scopes (storage/scope_rules.py).
+  ki-ablage      api-ai for results of private accounts (6701/I21, plan approved by
+                 Alex): stores encrypted files X-On-Behalf-Of the owner, optionally
+                 bound to an agent. The key is is_service only for that: it cannot
+                 read, list, delete, sign or bind on its own, so the owner's files
+                 stay closed to it. Plaintext or without X-On-Behalf-Of: 403.
 """
 import re
 from typing import Callable, Iterable, Mapping, Optional
@@ -40,6 +45,7 @@ PROJECT_UPLOADER = "project-uploader"
 YOUTUBE_UPLOADER = "youtube-uploader"
 CLOUD_NODE = "cloud-node"
 CHAT_SIGNER = "chat-signer"
+KI_ABLAGE = "ki-ablage"
 
 ROUTE_PROFILES = {
     PORTAL_SIGNER: (
@@ -90,6 +96,9 @@ ROUTE_PROFILES = {
         ("DELETE", _OBJECT),
         ("GET", r"/storage/media/[0-9]+"),
     ),
+    KI_ABLAGE: (
+        ("POST", "/storage/upload"),
+    ),
 }
 
 _COMPILED = {
@@ -114,6 +123,9 @@ _YOUTUBE_TAG_RE = re.compile(r"[A-Za-z0-9._-]{1,80}")
 # _upload_verschluesselt). Agent scopes only, as for ingest.
 _CLOUD_NODE_FIELDS = (_INGEST_FIELDS - {"original_filename"}) | {"collection_id", "ai_mode", "ttl_hours", "encrypted"}
 _CLOUD_NODE_SCOPE_PREFIXES = ("cloud-session:", "cloud-session-x:")
+# ki-ablage: an encrypted result for a person, optionally bound to her agent.
+_KI_ABLAGE_FIELDS = _INGEST_FIELDS | {"encrypted", "ai_mode"}
+_KI_ABLAGE_SCOPE_PREFIXES = ("cloud-session:", "cloud-session-x:")
 
 
 def route_allowed(profile: str, method: str, path: str) -> bool:
@@ -183,10 +195,31 @@ def cloud_node_upload_problem(form, headers: Mapping[str, str]) -> Optional[str]
     return None
 
 
+def ki_ablage_upload_problem(form, headers: Mapping[str, str]) -> Optional[str]:
+    """Why this ki-ablage upload is refused, or None. Runs before anything is stored.
+
+    Always for a person (X-On-Behalf-Of) and always encrypted: the object
+    belongs to her, and the key that stored it never reads it back."""
+    if not (headers.get("x-on-behalf-of") or "").strip():
+        return "X-On-Behalf-Of is required: this key stores only for a person"
+    problem = _private_upload_problem(
+        form, headers, lambda scope: scope.startswith(_KI_ABLAGE_SCOPE_PREFIXES),
+        "grant_scope must be an agent scope", fields=_KI_ABLAGE_FIELDS,
+        refused_headers=("x-compute-focal",))
+    if problem:
+        return problem
+    if form.get("encrypted") != "true":
+        return "encrypted must be true"
+    if form.get("ai_mode", "none") != "none":
+        return "ai_mode must be none"
+    return None
+
+
 def _private_upload_problem(form, headers: Mapping[str, str], scope_ok: Callable[[str], bool],
                             scope_error: str, fields=_INGEST_FIELDS,
-                            reuse_values=("false",), private_values=("true",)) -> Optional[str]:
-    for header in _INGEST_REFUSED_HEADERS:
+                            reuse_values=("false",), private_values=("true",),
+                            refused_headers=_INGEST_REFUSED_HEADERS) -> Optional[str]:
+    for header in refused_headers:
         if headers.get(header) is not None:
             return f"header not allowed: {header}"
     names = [name for name, _ in form.multi_items()]
