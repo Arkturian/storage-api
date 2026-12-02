@@ -161,6 +161,16 @@ def test_switch_off_asks_nobody(env):
     assert env.asked == []
 
 
+@pytest.mark.parametrize("scope", ["cloud-session-x:zz", "cloud-user:999999"])
+def test_switch_off_does_not_resolve_owners(env, scope):
+    """Switch off means exactly as before N1, also for a scope that names
+    no known account: nothing is resolved, no 503."""
+    env.state.schalter = False
+    r = _post(env, {"X-API-KEY": OPEN_KEY}, grant_scope=scope)
+    assert r.status_code != 503, r.text
+    assert env.asked == []
+
+
 def test_unknown_status_stores_nothing(env):
     env.state.down = True
     r = _post(env, ON_BEHALF_OPEN)

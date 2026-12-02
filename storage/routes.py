@@ -2962,7 +2962,7 @@ async def _privat_pflicht(db, current_user, grant_scope: Optional[str], owner_em
     from storage import privat as _privat
     try:
         return await _privat.tor().verschluesseln_pflicht(
-            _upload_inhaber(db, current_user, grant_scope, owner_email))
+            lambda: _upload_inhaber(db, current_user, grant_scope, owner_email))
     except _privat.PrivatStatusUnbekannt as exc:
         import logging
         logging.getLogger("gunicorn.error").warning("privat_status_unbekannt: %s", exc.grund)

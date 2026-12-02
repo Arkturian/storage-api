@@ -135,9 +135,13 @@ class PrivatTor:
         self._konten = konten
         self._schalter = schalter
 
-    async def verschluesseln_pflicht(self, inhaber: Iterable[Inhaber]) -> bool:
-        inhaber = list(inhaber)
-        if not inhaber or not self._schalter():
+    async def verschluesseln_pflicht(self, inhaber_von: Callable[[], Iterable[Inhaber]]) -> bool:
+        """``inhaber_von`` is called only when the switch is on: with the
+        switch off no owner is resolved, so nothing differs from before N1."""
+        if not self._schalter():
+            return False
+        inhaber = list(inhaber_von())
+        if not inhaber:
             return False
         return await self._konten.upload_privat(inhaber)
 
