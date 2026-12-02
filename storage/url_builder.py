@@ -41,10 +41,12 @@ def build_share_url(object_id: int, original_filename: Optional[str], is_public:
 
     Only for public objects — the share host changes the address, not the
     rights, so a private object would just answer 403 there. Off unless
-    STORAGE_SHARE_BASE_URL is set: the host exists per instance, and a
+    a share host is configured (storage.freigabe_adresse, #4754, else
+    STORAGE_SHARE_BASE_URL): the host exists per instance, and a
     hard-coded default would hand out links into another instance's DB.
     """
-    base = os.getenv("STORAGE_SHARE_BASE_URL", "").strip().rstrip("/")
+    from storage.config_fakten import freigabe_adresse
+    base = freigabe_adresse()  # #4754: Config-API, sonst STORAGE_SHARE_BASE_URL
     if not base or not is_public:
         return None
     name = _share_name(original_filename)

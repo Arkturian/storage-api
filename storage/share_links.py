@@ -107,7 +107,8 @@ def _authority(obj, current_user, request: Request, db: Session, scope: Optional
 
 
 def _share_base(request: Request) -> str:
-    base = os.getenv("STORAGE_SHARE_BASE_URL", "").strip().rstrip("/")
+    from storage.config_fakten import freigabe_adresse
+    base = freigabe_adresse()  # #4754: Config-API, sonst STORAGE_SHARE_BASE_URL
     if base:
         return f"{base}/s"
     from storage.url_builder import with_public_prefix
@@ -204,7 +205,8 @@ def revoke_share_link(
 
 
 def _is_share_host(request: Request) -> bool:
-    base = os.getenv("STORAGE_SHARE_BASE_URL", "").strip()
+    from storage.config_fakten import freigabe_adresse
+    base = freigabe_adresse()  # #4754: Config-API, sonst STORAGE_SHARE_BASE_URL
     if not base:
         return False
     host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").split(",")[0].strip().lower()

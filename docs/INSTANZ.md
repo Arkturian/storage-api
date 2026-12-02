@@ -298,3 +298,28 @@ Antwort 201 `{id, kopie_von, encrypted: false, created: true}`. Gibt es die Kopi
 **Grenzen:**
 - Einbettung (`/objects/{id}/embed`, `/kg/embed`) ist nicht erfasst.
 - Ein Dienst mit eigenem Schlüssel entscheidet weiter selbst über `ai_mode`.
+
+## Freigabe-Host aus der Config-API (#4754)
+
+**Zweck:** Die Basis der Freigabe-Adresse (`https://files.<portal_fqdn>`) kommt je Instanz aus der Config-API. Bisher lieferte sie nur die Variable.
+
+**Konfiguration:**
+- **Quelle:** Schnappschuss `storage.freigabe_adresse` (`storage/config_fakten.py`, `freigabe_adresse()`).
+- **Wann die Config-API ihn liefert:** Sie leitet ihn erst ab, wenn das Merkmal `freigabe_host: bereit` gesetzt ist. Ohne Wert fehlt der Schlüssel, sie schickt nie `""`.
+- **Rückfall:** Fehlen der Schlüssel oder der ganze Schnappschuss, gilt `STORAGE_SHARE_BASE_URL` (am Kern in `/etc/storage-api/secrets.env`; kein Geheimnis). Leer heißt aus.
+- **Gültige Form:** nur `https://<host>[:port]`, ohne Pfad und ohne `/` am Ende. Jede andere Form gilt als Fehler der Config-API: Sie wird geloggt und schaltet den Freigabe-Host aus, damit kein Link auf einen falschen Host zeigt.
+- **Ohne Neustart:** Eine neue Generation wirkt über die mtime.
+
+**Was der Wert steuert:**
+- `share_url` (`<basis>/<id>/<name>`, nur bei öffentlichen Objekten);
+- die Basis der Freigabe-Links `<basis>/s/<token>` (ohne Wert: `<api-host>/storage/s/<token>`);
+- die Form der Weiterleitung, wenn ein Link über den Freigabe-Host geöffnet wird (`_is_share_host`).
+
+Welche Wege der Freigabe-Host ausliefert, legt der nginx-vhost fest, nicht die storage-api.
+
+**Prüfen:**
+- Tests: `tests/test_freigabe_adresse_4754.py`.
+- Bereitschaft des Hosts: `GET https://files.<portal_fqdn>/s/<erfundener Token>` ergibt 404 `application/json` `{"detail":"Not found"}`.
+  - Ein 404 als text/html kommt von nginx und belegt nichts.
+
+**Rückweg:** Revert. Dann gilt allein die Variable.

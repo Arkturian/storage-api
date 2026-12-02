@@ -12,6 +12,7 @@ effect without a restart.
 from __future__ import annotations
 
 import json
+import re
 import os
 from pathlib import Path
 from typing import Optional
@@ -68,3 +69,44 @@ def private_konten_pruefen(snap: Schnappschuss) -> bool:
     except SchnappschussFehlt:
         return True
     return wert != "aus"
+
+
+# #4754: base of share_url, of the share links <base>/s/<token> and of the
+# share-host redirect form. Config-API derives it (https://files.<portal_fqdn>)
+# only once the instance's share host answers; without a value the key is
+# missing from the snapshot (never ""), and the old variable keeps applying.
+FREIGABE_ADRESSE = "storage.freigabe_adresse"
+FREIGABE_ENV_ALT = "STORAGE_SHARE_BASE_URL"
+_FREIGABE_RE = re.compile(r"^https://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+(:[0-9]{1,5})?$")
+_snap: Optional[Schnappschuss] = None
+
+
+def _shared() -> Schnappschuss:
+    global _snap
+    if _snap is None:
+        _snap = Schnappschuss.from_env()
+    return _snap
+
+
+def freigabe_adresse(snap: Optional[Schnappschuss] = None) -> str:
+    """The share host base, e.g. ``https://files.arkturian.com``, or "" (off).
+
+    - Key in the snapshot: its value, if it is ``https://<host>[:port]``
+      without path or trailing slash. Anything else is a Config-API error:
+      logged and treated as off, so no link points at a wrong host.
+    - Key missing, or no readable snapshot: ``STORAGE_SHARE_BASE_URL``
+      (env_alt), trailing slash removed; empty means off.
+    """
+    s = snap if snap is not None else _shared()
+    try:
+        werte = s.werte()
+    except SchnappschussFehlt:
+        werte = {}
+    if FREIGABE_ADRESSE in werte:
+        wert = werte[FREIGABE_ADRESSE]
+        if isinstance(wert, str) and _FREIGABE_RE.match(wert):
+            return wert
+        print(f"⚠️ config-fakten: {FREIGABE_ADRESSE} ungueltig ({type(wert).__name__}, Laenge "
+              f"{len(wert) if isinstance(wert, str) else '-'}), Freigabe-Host aus", flush=True)
+        return ""
+    return os.getenv(FREIGABE_ENV_ALT, "").strip().rstrip("/")
