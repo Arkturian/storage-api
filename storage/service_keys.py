@@ -52,6 +52,11 @@ class ProfileRule:
     # 6701/I21: the key may send X-On-Behalf-Of. Only for a profile whose
     # positive list and upload check keep that to storing (ki-ablage).
     is_service: bool = False
+    # #4821: the key may name the uploader's home tenant (X-Caller-Tenant, #4009).
+    may_assert_origin: bool = False
+    # #4821: an active key of the tenant with exactly these flags and no profile
+    # (created by hand before the profile existed) is narrowed to the profile.
+    adopt_unprofiled: bool = False
 
 
 SUPPORTED = {
@@ -64,6 +69,9 @@ SUPPORTED = {
     # 6689/I2: content-api publishes chat attachments and is their only signer.
     # 6701/I21: api-ai stores encrypted results for a person; no scopes to sign.
     route_profiles.KI_ABLAGE: ProfileRule(scope_required=False, scopes_allowed=False, is_service=True),
+    # #4821: cloud-api of a customer instance, private media of its people.
+    route_profiles.PORTAL_DIENST: ProfileRule(scope_required=False, scopes_allowed=False, is_service=True,
+                                              may_assert_origin=True, adopt_unprofiled=True),
     route_profiles.CHAT_SIGNER: ProfileRule(scope_required=True, scopes_allowed=True,
                                             wildcard_kinds=frozenset({"chat"}),
                                             publish_kinds=frozenset({"chat"}),
@@ -102,7 +110,7 @@ class KeyInfo:
 
 @dataclass(frozen=True)
 class Outcome:
-    """Result of create: ``created``, ``unchanged`` or ``rotated``."""
+    """Result of create: ``created``, ``unchanged``, ``rotated`` or ``narrowed`` (#4821)."""
     action: str
     key: KeyInfo
     deactivated: Optional[KeyInfo] = None
@@ -197,6 +205,20 @@ class ServiceKeyService:
                 and sorted(_scopes_of(row)) == sorted(scopes)
                 and sorted(_publish_of(row)) == sorted(publish))
 
+    @staticmethod
+    def _adoptable(row: TenantAPIKey, profile: str, tenant_id: str) -> bool:
+        """#4821: a hand-made key that has exactly what the profile grants and nothing more."""
+        rule = SUPPORTED[profile]
+        if not rule.adopt_unprofiled or row.route_profile is not None or row.tenant_id != tenant_id:
+            return False
+        if bool(row.is_service) != rule.is_service or bool(row.may_assert_origin) != rule.may_assert_origin:
+            return False
+        extra = (row.may_assert_scope, getattr(row, "may_assert_mensch", False), row.may_set_owner,
+                 row.may_attach_hls, row.may_create_share_links, row.sign_only, row.sign_tenants,
+                 row.sign_scopes, row.publish_families, row.acts_as_email,
+                 getattr(row, "may_sign_encrypted", False), getattr(row, "may_sign_intern", False))
+        return not any(extra)
+
     # -- writing -----------------------------------------------------------
     def create(self, *, profile: str, tenant_id: str, scopes: Iterable[str], label: str,
                env_file: EnvFile, var: str, rotate: bool = False, publish: Iterable[str] = ()) -> Outcome:
@@ -216,6 +238,10 @@ class ServiceKeyService:
         if current is not None:
             if old_row is not None and self._matches(old_row, profile, tenant_id, scopes, publish) and not rotate:
                 return Outcome("unchanged", self._info(old_row))
+            if old_row is not None and not rotate and self._adoptable(old_row, profile, tenant_id):
+                old_row.route_profile = profile
+                self._db.commit()
+                return Outcome("narrowed", self._info(old_row))
             if not rotate:
                 raise ServiceKeyError("var_in_use",
                                       f"{var} already holds a value that is not an active key with this "
@@ -227,6 +253,7 @@ class ServiceKeyService:
         value = self._token()
         row = TenantAPIKey(api_key=value, tenant_id=tenant_id, label=label.strip(), is_active=True,
                            route_profile=profile, is_service=SUPPORTED[profile].is_service,
+                           may_assert_origin=SUPPORTED[profile].may_assert_origin,
                            sign_tenants=tenant_id if scopes else None,
                            sign_scopes=",".join(scopes) if scopes else None,
                            publish_families=",".join(publish) if publish else None)

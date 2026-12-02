@@ -242,6 +242,13 @@ async def sign_only_keys(request: Request, call_next):
                 status_code=403,
                 content={"detail": {"error": "route not in this key's profile", "code": "route_profile_denied"}},
             )
+        from storage.route_profiles import ON_BEHALF_REQUIRED
+        if profile in ON_BEHALF_REQUIRED and not (request.headers.get("x-on-behalf-of") or "").strip():
+            # #4821: portal-dienst acts only for a person, never as its own account.
+            return JSONResponse(
+                status_code=403,
+                content={"detail": {"error": "this key acts only on behalf of a person", "code": "on_behalf_required"}},
+            )
     return await call_next(request)
 
 

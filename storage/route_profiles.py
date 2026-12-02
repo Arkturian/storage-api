@@ -32,6 +32,12 @@ Who holds which profile (read from the callers' code, 21.11.2026):
                  bound to an agent. The key is is_service only for that: it cannot
                  read, list, delete, sign or bind on its own, so the owner's files
                  stay closed to it. Plaintext or without X-On-Behalf-Of: 403.
+  portal-dienst  cloud-api of a customer instance, private_media.py (#4821, Cloud
+                 7f92e6b9 02.12.2026): the portal's private files of a person,
+                 always X-On-Behalf-Of that person. Exactly the five calls
+                 private_media makes: ensure the principal, store privately, read,
+                 list, delete. No sign, no grants, no klartext-kopie (I32 stays
+                 with the core), nothing public, nothing as its own account.
 """
 import re
 from typing import Callable, Iterable, Mapping, Optional
@@ -46,6 +52,9 @@ YOUTUBE_UPLOADER = "youtube-uploader"
 CLOUD_NODE = "cloud-node"
 CHAT_SIGNER = "chat-signer"
 KI_ABLAGE = "ki-ablage"
+PORTAL_DIENST = "portal-dienst"
+# Profiles whose every call must act for a person (main.py, before any handler).
+ON_BEHALF_REQUIRED = frozenset({PORTAL_DIENST})
 
 ROUTE_PROFILES = {
     PORTAL_SIGNER: (
@@ -98,6 +107,13 @@ ROUTE_PROFILES = {
     ),
     KI_ABLAGE: (
         ("POST", "/storage/upload"),
+    ),
+    PORTAL_DIENST: (
+        ("POST", "/storage/principals/ensure"),
+        ("POST", "/storage/upload"),
+        ("GET", r"/storage/media/[0-9]+"),
+        ("GET", "/storage/list"),
+        ("DELETE", r"/storage/[0-9]+"),
     ),
 }
 
@@ -241,4 +257,17 @@ def _private_upload_problem(form, headers: Mapping[str, str], scope_ok: Callable
         parts = [part.strip() for part in str(scopes).split(",") if part.strip()]
         if not parts or not all(scope_ok(part) for part in parts):
             return scope_error
+    return None
+
+
+def portal_dienst_upload_problem(form, headers: Mapping[str, str]) -> Optional[str]:
+    """#4821: the portal stores a person's file privately, never public, never as itself."""
+    if not (headers.get("x-on-behalf-of") or "").strip():
+        return "this key stores only on behalf of a person (X-On-Behalf-Of)"
+    if form.get("private") != "true":
+        return "private must be true"
+    if form.get("is_public", "false") not in ("false", "False", "0"):
+        return "is_public is not allowed"
+    if form.get("visibility_level"):
+        return "visibility_level is not allowed"
     return None
