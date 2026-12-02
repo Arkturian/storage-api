@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import func, or_, not_, and_
 from typing import Optional, List, Any, Dict, Tuple
 import json
+import asyncio
 import os
 import re
 import hmac
@@ -2251,7 +2252,7 @@ def ensure_principal(
 
 
 @router.post("/upload-ticket")
-def create_upload_ticket(
+async def create_upload_ticket(
     request: Request,
     filename: Optional[str] = Query(None, description="Name the stored object should carry, e.g. 'photo.jpg'. For encrypted=true send it as X-Filename header instead (never in the URL)."),
     encrypted: bool = Query(False, description="#3230: store ciphertext only; implies private, no AI"),
@@ -2277,8 +2278,13 @@ def create_upload_ticket(
     import secrets as _secrets
 
     grant_scope = _check_upload_scope(grant_scope)
+    asked_encrypted = encrypted
+    if not encrypted and await _privat_pflicht(db, current_user, grant_scope):
+        encrypted = True  # Projekt 39 N1: a private account's upload is stored encrypted
     visibility_level = _check_level_request(visibility_level, private, encrypted)
-    filename = _resolve_upload_filename(filename, x_filename, encrypted)
+    # The name rule follows what the caller asked for: a name already sent in
+    # the URL is taken as it is (refusing would not take it out of the log).
+    filename = _resolve_upload_filename(filename, x_filename, asked_encrypted)
     if encrypted:
         _require_encryption_ready()
     _purge_expired_tickets()
@@ -2423,6 +2429,20 @@ def _check_stream_scope(request: Request, db: Session, grant_scope: Optional[str
                 "error": "grant_scope must be an agent scope or this key's own scope", "code": "ingest_upload_refused"})
 
 
+async def _begin_stream_seal(filename: str, tenant_id: str):
+    """Fresh key for a streamed encrypted upload (6701/N1); 503 when this
+    instance cannot encrypt, before any byte is read."""
+    from storage.encryption import EncryptionError, begin_seal, load_config
+    if not load_config().ready:
+        raise HTTPException(status_code=503, detail={
+            "error": "encryption is not configured on this instance", "code": "encryption_key_unavailable"})
+    try:
+        # KMS round trip (up to 5 s): off the event loop.
+        return await asyncio.to_thread(begin_seal, filename, tenant=tenant_id)
+    except EncryptionError as exc:
+        raise _encryption_http_error(exc)
+
+
 @router.put("/upload-stream", response_model=StorageObjectResponse)
 async def upload_stream(
     request: Request,
@@ -2437,6 +2457,10 @@ async def upload_stream(
     tenant_id: str = Depends(get_tenant_id),
 ):
     """#4329: store one large file, always private, streamed to disk.
+
+    Projekt 39 N1: when the upload belongs to a private account it is
+    encrypted while it arrives (only ciphertext is spooled); unknown status
+    gives 503 privat_status_unbekannt before any byte is read.
 
     PUT the raw bytes as the request body (no multipart, no base64) with the
     usual X-API-KEY. Up to STREAM_MAX_FILE_SIZE (2 GiB). Memory stays bounded:
@@ -2465,23 +2489,34 @@ async def upload_stream(
         if int(declared) == 0:
             raise HTTPException(status_code=400, detail={"error": "empty body — PUT the raw file bytes", "code": "empty_upload"})
     from storage.service import generic_storage
-    spool_dir = generic_storage.stream_dir(tenant_id)
+    # Projekt 39 N1: a private account's upload is encrypted while it arrives;
+    # no plaintext byte reaches the disk.
+    seal = None
+    if await _privat_pflicht(db, current_user, grant_scope):
+        seal = await _begin_stream_seal(filename, tenant_id)
+    import secrets as _secrets
+    if seal is not None:
+        tmp = generic_storage.encrypted_spool_path(seal.object_key, tenant_id)
+    else:
+        tmp = generic_storage.stream_dir(tenant_id) / f".incoming-{_secrets.token_hex(16)}.part"
     need = (int(declared) if declared else limit) + _STREAM_DISK_RESERVE
-    if shutil.disk_usage(spool_dir).free < need:
+    if shutil.disk_usage(tmp.parent).free < need:
         raise HTTPException(status_code=507, detail={"error": "not enough disk space for this upload", "code": "insufficient_storage"})
     owner_id = current_user.id
     # The body may take minutes; do not hold a pooled DB connection meanwhile
     # (#2315). The session reconnects on its next use below.
     db.close()
 
-    import secrets as _secrets
     import aiofiles
-    tmp = spool_dir / f".incoming-{_secrets.token_hex(16)}.part"
     try:
         hasher = hashlib.sha256()
+        cipher_hasher = hashlib.sha256()
         head = bytearray()
         total = 0
         async with aiofiles.open(tmp, "xb") as out:
+            if seal is not None:
+                cipher_hasher.update(seal.sealer.header)
+                await out.write(seal.sealer.header)
             async for chunk in request.stream():
                 if not chunk:
                     continue
@@ -2491,7 +2526,16 @@ async def upload_stream(
                 hasher.update(chunk)
                 if len(head) < _STREAM_HEAD_BYTES:
                     head += chunk[:_STREAM_HEAD_BYTES - len(head)]
+                if seal is not None:
+                    chunk = seal.sealer.update(chunk)
+                    cipher_hasher.update(chunk)
                 await out.write(chunk)
+            if seal is not None and total:
+                last = seal.sealer.finish()
+                cipher_hasher.update(last)
+                await out.write(last)
+                await out.flush()
+                await asyncio.to_thread(os.fsync, out.fileno())
         if total == 0:
             raise HTTPException(status_code=400, detail={"error": "empty body — PUT the raw file bytes", "code": "empty_upload"})
         if declared is not None and total != int(declared):
@@ -2500,11 +2544,16 @@ async def upload_stream(
         if expected is not None and checksum != expected:
             raise HTTPException(status_code=422, detail={
                 "error": "received bytes do not match X-Content-SHA256", "code": "checksum_mismatch", "sha256": checksum})
+        if seal is not None:
+            streamed = {"src_path": tmp, "seal": seal, "plain_size": total,
+                        "checksum": cipher_hasher.hexdigest(), "head": bytes(head)}
+        else:
+            streamed = {"src_path": tmp, "size": total, "checksum": checksum, "head": bytes(head)}
         try:
             saved_obj = await save_file_and_record(
                 db, owner_user_id=owner_id, data=b"", original_filename=filename, context=context,
                 is_public=False, collection_id=collection_id, tenant_id=tenant_id, ttl_hours=ttl_hours,
-                streamed={"src_path": tmp, "size": total, "checksum": checksum, "head": bytes(head)},
+                encrypted=seal is not None, streamed=streamed,
             )
         except ValueError as exc:
             raise HTTPException(status_code=500, detail={"error": str(exc), "code": "store_failed"})
@@ -2513,6 +2562,14 @@ async def upload_stream(
             tmp.unlink(missing_ok=True)  # gone already when it was renamed into place
         except OSError:
             pass
+    if seal is not None:
+        saved_obj.ai_safety_status = "skipped_encrypted"
+        saved_obj.transcoding_status = None
+        db.commit()
+        _resp = StorageObjectResponse.from_orm(saved_obj)
+        from types import SimpleNamespace as _NS
+        _resp.grant_scope = _bind_on_upload(db, saved_obj, grant_scope, _NS(id=owner_id))
+        return _hydrate_encrypted_response(_resp, saved_obj, request)
     _mj = dict(saved_obj.metadata_json or {})
     _mj["private_media"] = True
     saved_obj.metadata_json = _mj
@@ -2679,8 +2736,12 @@ async def upload_chunk(
     Returns {received, missing} while incomplete, and the storage object once done.
     """
     grant_scope = _check_upload_scope(grant_scope)
+    asked_encrypted = encrypted
+    if (not encrypted and upload_id not in _UPLOAD_CHUNKS
+            and await _privat_pflicht(db, current_user, grant_scope)):
+        encrypted = True  # Projekt 39 N1; later chunks follow the session
     visibility_level = _check_level_request(visibility_level, private, encrypted)
-    filename = _resolve_upload_filename(filename, x_filename, encrypted)
+    filename = _resolve_upload_filename(filename, x_filename, asked_encrypted)
     if encrypted:
         _require_encryption_ready()
     import base64 as _b64
@@ -2873,6 +2934,57 @@ def _check_encrypted_upload(storage_mode, reference_path, external_uri, hls_resu
     if file is None:
         raise HTTPException(status_code=400, detail={
             "error": "encrypted uploads need the file bytes", "code": "encrypted_needs_bytes"})
+
+
+def _upload_inhaber(db, current_user, grant_scope: Optional[str], owner_email: Optional[str]):
+    """Projekt 39 N1: the accounts an upload belongs to, from checked sources
+    only: the person of X-On-Behalf-Of, an owner_email, and the agent or
+    person scopes bound at upload. Raises PrivatStatusUnbekannt when a person
+    or agent scope cannot be resolved."""
+    from storage.privat import inhaber_aus_scopes
+    inhaber = []
+    if getattr(current_user, "_storage_on_behalf_of", False) and getattr(current_user, "email", None):
+        inhaber.append(("email", current_user.email))
+    if owner_email:
+        inhaber.append(("email", owner_email))
+
+    def email_fuer(user_id: int):
+        row = db.query(User.email).filter(User.id == user_id).first()
+        return row[0] if row else None
+
+    inhaber += inhaber_aus_scopes([s for s in (grant_scope or "").split(",") if s.strip()], email_fuer)
+    return inhaber
+
+
+async def _privat_pflicht(db, current_user, grant_scope: Optional[str], owner_email: Optional[str] = None) -> bool:
+    """True when the upload belongs to a private account and must be stored
+    encrypted. Unknown status: 503 privat_status_unbekannt, nothing stored."""
+    from storage import privat as _privat
+    try:
+        return await _privat.tor().verschluesseln_pflicht(
+            lambda: _upload_inhaber(db, current_user, grant_scope, owner_email))
+    except _privat.PrivatStatusUnbekannt as exc:
+        import logging
+        logging.getLogger("gunicorn.error").warning("privat_status_unbekannt: %s", exc.grund)
+        raise HTTPException(status_code=503, detail={
+            "error": "whether this upload belongs to a private account cannot be established right now; nothing was stored",
+            "code": "privat_status_unbekannt"})
+
+
+async def _privat_ersetzen_pruefen(db, current_user, obj) -> None:
+    """Projekt 39 N1: new bytes for an unencrypted object of a private account
+    would be plaintext; refuse (422). Encrypted objects re-encrypt on their own path."""
+    if getattr(obj, "encrypted", False):
+        return
+    row = db.query(User.email).filter(User.id == obj.owner_user_id).first()
+    if await _privat_pflicht(db, current_user, None, row[0] if row else None):
+        raise _privat_unverschluesselt("replacing the bytes of an unencrypted object")
+
+
+def _privat_unverschluesselt(was: str) -> HTTPException:
+    return HTTPException(status_code=422, detail={
+        "error": f"this upload belongs to a private account and is stored encrypted only; {was} cannot be encrypted",
+        "code": "privat_konto_unverschluesselt"})
 
 
 def _key_may_attach_hls(api_key: Optional[str], db) -> bool:
@@ -3071,6 +3183,18 @@ async def upload_file(
     tenant_id: Optional[str] = Depends(get_tenant_id),
 ):
     await _check_ingest_upload(request, db)
+    if not encrypted and await _privat_pflicht(db, current_user, _check_upload_scope(grant_scope), owner_email):
+        # Projekt 39 N1: a private account's upload is always stored encrypted,
+        # whatever the caller asked for. Ways that cannot be encrypted are refused.
+        if storage_mode != "copy" or reference_path or external_uri:
+            raise _privat_unverschluesselt(f"storage_mode={storage_mode}")
+        if hls_result or reference_id:
+            raise _privat_unverschluesselt("an HLS result")
+        if owner_email:
+            raise _privat_unverschluesselt("an upload for another owner (owner_email)")
+        if file is None:
+            raise _privat_unverschluesselt("a path-only upload")
+        encrypted = True
     if encrypted:
         _check_encrypted_upload(storage_mode, reference_path, external_uri, hls_result, reference_id,
                                 owner_email, file)
@@ -3573,6 +3697,9 @@ async def fetch_and_store_remote(
     tenant_id: str = Depends(get_tenant_id),
 ):
     _fetch_scope = _check_upload_scope(payload.grant_scope)
+    if await _privat_pflicht(db, current_user, _fetch_scope, payload.owner_email):
+        # Projekt 39 N1: /fetch stores what a remote server sends, unencrypted.
+        raise _privat_unverschluesselt("a remote fetch")
     payload.visibility_level = _check_level_request(payload.visibility_level, payload.private)
     if payload.visibility_level:
         payload.is_public = False  # #3329
@@ -7280,6 +7407,7 @@ async def replace_object_image(
     if not obj or (not privileged and (obj.tenant_id != tenant_id or obj.owner_user_id != current_user.id)):
         raise HTTPException(status_code=404, detail="Not found")
     _refuse_encrypted(obj)
+    await _privat_ersetzen_pruefen(db, current_user, obj)
     data = await file.read()
     is_image = (
         data[:3] == b"\xff\xd8\xff"            # JPEG
@@ -7624,6 +7752,7 @@ async def replace_file(
     ).first()
     if not obj or (obj.owner_user_id != current_user.id and not _is_privileged_admin(current_user, db)):
         raise HTTPException(status_code=404, detail="Not found or forbidden")
+    await _privat_ersetzen_pruefen(db, current_user, obj)
 
     data = await file.read()
     if getattr(obj, "encrypted", False):

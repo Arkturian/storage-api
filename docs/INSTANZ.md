@@ -195,3 +195,50 @@ sudo -u <dienstbenutzer> -E venv/bin/python scripts/reference_check.py [--tenant
 - Registrieren liest die Datei einmal ganz, bis `MAX_FILE_SIZE`.
 - Google Docs (native Dokumente) gibt es nicht als PDF. Dafür bräuchte es die Drive-API, die nicht gebaut ist.
 - Objekte von vor #4561 haben keine Ausgangswerte. Der erste Lesezugriff übernimmt sie ohne neue Checksumme, außer die Größe weicht ab.
+
+## Private Konten: Uploads nur verschlüsselt (Projekt 39 N1)
+
+**Zweck:** Eine Datei, die einem privaten Konto gehört, legt die storage-api nur verschlüsselt ab, auch wenn der Aufrufer `encrypted=false` schickt. Wege, die nicht verschlüsselt werden können, lehnt sie ab. Ob ein Konto privat ist, weiß nur die auth-api (I3, `GET /api/v1/auth/users/privat`).
+
+**Wem gehört ein Upload:** nur geprüfte Quellen:
+- die Person aus `X-On-Behalf-Of` (nur Dienstschlüssel);
+- `owner_email`;
+- die Agenten- und Personen-Scopes in `grant_scope` (`cloud-session:<Agent>`, `cloud-session-x:<hex>`, `cloud-user:<storage users.id>`).
+
+Ein einziger privater Inhaber macht den ganzen Upload privat.
+
+**Verhalten:**
+
+| Weg | privates Konto |
+|---|---|
+| `POST /storage/upload`, `POST /storage/upload-ticket` (+ `PUT`), `POST /storage/upload-chunk` | wird verschlüsselt abgelegt |
+| `PUT /storage/upload-stream` (bis 2 GiB) | wird beim Eintreffen verschlüsselt: Schlüssel vor dem ersten Byte, auf die Platte kommt nur Geheimtext (`media-enc/<mandant>/.<key>.part`, dann umbenannt). Den Status fragt sie vor dem Lesen des Körpers. |
+| `/upload` mit `storage_mode` reference/external, HLS-Ergebnis, `owner_email` oder ohne Bytes | 422 `privat_konto_unverschluesselt` |
+| `POST /storage/fetch` | 422 `privat_konto_unverschluesselt` |
+| `PUT /storage/files/{id}`, `POST /storage/objects/{id}/replace-image` auf ein unverschlüsseltes Objekt | 422 `privat_konto_unverschluesselt` |
+| Status nicht feststellbar (auth-api nicht erreichbar, Fehler, 404, Scope nicht auflösbar, keine Dienstidentität) | 503 `privat_status_unbekannt`, nichts wird gespeichert |
+
+Die Antworten der auth-api gelten 60 s je Konto. „Unbekannt“ wird nicht gemerkt. Ein Upload ohne Inhaber fragt nicht nach.
+
+Beim Stream hält die storage-api höchstens ein Segment (64 KiB) Klartext im Speicher. Ein Segment wird erst verschlüsselt, wenn das nächste Byte da ist; so trägt nur das wirklich letzte die Ende-Marke. Eine abgebrochene Übertragung ergibt deshalb nie eine gültige Datei. Die Prüfsumme `X-Content-SHA256` gilt weiter für den Klartext, die gespeicherte `checksum` ist die des Geheimtexts.
+
+**Konfiguration:**
+
+| Wert | Quelle |
+|---|---|
+| Schalter `funktion.private_konten` (`an`/`aus`, Vorgabe `aus`) | Config-API, Schnappschuss `schnappschuss-storage-api.json` in `STORAGE_CONFIG_FAKTEN_DIR` (Vorgabe `/var/lib/storage-api/config-fakten`), den `konten_box.sh` ablegt; neu gelesen bei jeder Änderung der Datei |
+| Dienstidentität `STORAGE_API_SERVICE_CLIENT_ID`, `STORAGE_API_SERVICE_CLIENT_SECRET`, `STORAGE_API_SERVICE_TOKEN_URL` | `/etc/storage-api/ai-client.env` (EnvironmentFile, root 0600). Recht `users:read-privat` bei AuthAPI. Die auth-api-Adresse ist der Ursprung der Token-URL. |
+
+Nur ein ausdrückliches `aus` schaltet die Prüfung ab. Dann wird auch kein Inhaber aufgelöst: Ein Scope, der kein bekanntes Konto nennt, verhält sich wie vor N1 und ergibt kein 503. Fehlt der Schnappschuss, ist er unlesbar oder fehlt der Wert, wird geprüft. Eine Lücke in der Konfiguration lässt so nie Klartext eines privaten Kontos durch. Ohne Dienstidentität antworten Uploads mit Inhaber dann 503. Das gilt auch für einen leeren Schnappschuss nach einem Bündel-Rückweg der Config-API auf einen Stand vor 01.12.2026 und auf einer frischen Instanz, bevor das erste Bündel liegt. Gewollt ist fail-closed (#4624).
+
+**Prüfen:** `tests/test_privat_6701_n1.py`, `tests/test_privat_upload_6701_n1.py` (REST-Pfad, auth-api nachgestellt), `tests/test_segment_sealer_6701_n1.py` (Stream-Verschlüssler). Die Inventur in `test_privat_upload_6701_n1.py` ordnet jeden POST/PUT/PATCH-Weg der App ein und schlägt bei einem neuen Weg fehl, bis jemand entschieden hat, wie er mit privaten Konten umgeht; jeder Weg, der Bytes eines Objekts schreibt, wird dort als privates Konto über REST gefahren. Am Stand vor N1 (dd97c27) sind die Tests rot; grün bleibt nur „Schalter aus“, das alte Verhalten. Die Stream-Tests sind am Stand ce4e90a rot, bis auf „offenes Konto bleibt Klartext“ und „falsche Prüfsumme hinterlässt nichts“, die das alte Verhalten absichern.
+
+**Einrichten, Reihenfolge:** Erst muss der Schnappschuss mit `funktion.private_konten` auf jeder Instanz liegen (Config, #4624), dann darf dieser Stand ausgerollt werden. Sonst gilt dort „prüfen“, und ohne Dienstidentität oder ohne I3 in der auth-api antworten alle Ablagen mit Inhaber 503. Auf einer frischen Instanz startet die storage-api im Bootstrap vor auth-api und config-api (Cloud-release, 01.12.); wie der Schnappschuss davor hinkommt, klärt #4624.
+
+**Rückweg:** Release zurück, ohne Migration. Danach gilt wieder der Stand vor N1: Uploads privater Konten liegen im Klartext, wenn der Aufrufer nicht `encrypted=true` setzt. Schneller ohne Release: `funktion.private_konten=aus` über die Config-API. Zuletzt geprobt: noch nicht.
+
+**Grenzen:**
+- Bestehende unverschlüsselte Objekte eines Kontos, das privat wird, bleiben unverschlüsselt. Nur ihre Bytes zu ersetzen wird abgelehnt.
+- Hat der Aufrufer den Dateinamen schon in der URL geschickt (`filename=`), wird er bei erzwungener Verschlüsselung übernommen. Ablehnen nähme ihn nicht mehr aus dem Zugriffsprotokoll.
+- Ein Upload mit `visibility_level` für ein privates Konto antwortet 422 `visibility_conflict`.
+- Interne Ablagen ohne REST-Aufrufer fragen nicht nach: der OpenCloud-Abgleich (`storage/opencloud.py`, kopiert Dateien, die auf der Instanz ohnehin im Klartext liegen), Bilder aus dem Wissensgraphen (`knowledge_graph/pipeline.py`, externe Quelle) und die Tonspur aus einem Video (`storage/service.py`, abgeleitet aus einem bestehenden unverschlüsselten Objekt). Aus verschlüsselten Objekten wird nie etwas abgeleitet.

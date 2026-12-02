@@ -618,6 +618,41 @@ class GenericStorageService:
             "plain_size": sealed.plain_size,
         }
 
+    def encrypted_spool_path(self, object_key: str, tenant_id: str = "arkturian") -> Path:
+        """Where a streamed encrypted upload is written while it arrives (6701/N1):
+        next to its final place in media-enc/, so it is renamed on one filesystem.
+        Only ciphertext ever lands here."""
+        final = self.encrypted_path_for_key(object_key, tenant_id)
+        final.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        return final.with_name(f".{final.name}.part")
+
+    async def save_encrypted_from_path(self, *, src_path: Path, seal, plain_size: int, checksum: str,
+                                       head: bytes, original_filename: str, tenant_id: str = "arkturian",
+                                       mime_type: Optional[str] = None) -> dict:
+        """Like save_encrypted(), for ciphertext the caller already wrote to
+        encrypted_spool_path() while the body arrived. `checksum` is the hash of
+        that ciphertext, `head` the first plaintext bytes (MIME only, never stored)."""
+        from storage.encryption import FILENAME_PLACEHOLDER
+        mime = mime_type if mime_type and mime_type != "application/octet-stream" else self._detect_mime_type(head, original_filename)
+        final = self.encrypted_path_for_key(seal.object_key, tenant_id)
+        if final.exists():
+            raise ValueError("storage object key already taken")
+        os.replace(src_path, final)
+        return {
+            "object_key": seal.object_key,
+            "original_filename": FILENAME_PLACEHOLDER,
+            "file_size_bytes": plain_size,
+            "mime_type": mime,
+            "checksum": checksum,
+            "encrypted": True,
+            "enc_kid": seal.enc_kid,
+            "enc_wrapped_dek": seal.enc_wrapped_dek,
+            "enc_recovery_kid": seal.enc_recovery_kid,
+            "enc_wrapped_dek_recovery": seal.enc_wrapped_dek_recovery,
+            "enc_filename": seal.enc_filename,
+            "plain_size": plain_size,
+        }
+
     async def replace_encrypted(self, storage_obj, data: bytes, original_filename: str) -> dict:
         """New bytes for an encrypted object: always a FRESH DEK, same object_key."""
         from storage.encryption import DEK_CACHE, FILENAME_PLACEHOLDER, seal

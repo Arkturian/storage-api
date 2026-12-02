@@ -141,20 +141,65 @@ def _nonce(prefix: bytes, counter: int, last: bool) -> bytes:
     return prefix + counter.to_bytes(4, "big") + (b"\x01" if last else b"\x00")
 
 
+class SegmentSealer:
+    """Encrypts a byte stream piece by piece into one container (#3230, 6701/N1).
+
+    Same container as before: header, then segments of ``segment_size`` with
+    nonce prefix + counter + last flag. A segment is only sealed once the next
+    byte has arrived, so the last one is known; at most one segment is held.
+    ``header`` first, then every ``update()`` result, then ``finish()``.
+    """
+
+    def __init__(self, dek: bytes, *, object_key: str, tenant: str, kid: str,
+                 segment_size: int = SEGMENT_SIZE):
+        if len(dek) != DEK_SIZE:
+            raise EncryptionError("bad DEK size")
+        self._head = _build_header(kid, secrets.token_bytes(NONCE_PREFIX_SIZE), segment_size)
+        self._aad = canon(object_key, tenant, self._head.raw)
+        self._aes = AESGCM(dek)
+        self._buf = bytearray()
+        self._counter = 0
+        self._plain = 0
+        self._done = False
+
+    @property
+    def header(self) -> bytes:
+        return self._head.raw
+
+    @property
+    def plain_size(self) -> int:
+        return self._plain
+
+    def _seal(self, chunk: bytes, last: bool) -> bytes:
+        ct = self._aes.encrypt(_nonce(self._head.nonce_prefix, self._counter, last), chunk, self._aad)
+        self._counter += 1
+        return ct
+
+    def update(self, data: bytes) -> bytes:
+        if self._done:
+            raise EncryptionError("sealer already finished")
+        self._buf += data
+        self._plain += len(data)
+        seg = self._head.segment_size
+        out = bytearray()
+        while len(self._buf) > seg:  # strictly more: the segment is not the last one
+            out += self._seal(bytes(self._buf[:seg]), False)
+            del self._buf[:seg]
+        return bytes(out)
+
+    def finish(self) -> bytes:
+        if self._done:
+            raise EncryptionError("sealer already finished")
+        self._done = True
+        ct = self._seal(bytes(self._buf), True)
+        self._buf.clear()
+        return ct
+
+
 def encrypt_bytes(data: bytes, dek: bytes, *, object_key: str, tenant: str, kid: str) -> bytes:
-    """Whole-object encryption (uploads are already fully in RAM)."""
-    if len(dek) != DEK_SIZE:
-        raise EncryptionError("bad DEK size")
-    header = _build_header(kid, secrets.token_bytes(NONCE_PREFIX_SIZE))
-    aad = canon(object_key, tenant, header.raw)
-    aes = AESGCM(dek)
-    seg = header.segment_size
-    n = max(1, -(-len(data) // seg))
-    out = bytearray(header.raw)
-    for i in range(n):
-        chunk = data[i * seg:(i + 1) * seg]
-        out += aes.encrypt(_nonce(header.nonce_prefix, i, i == n - 1), chunk, aad)
-    return bytes(out)
+    """Whole-object encryption (uploads that are already fully in RAM)."""
+    s = SegmentSealer(dek, object_key=object_key, tenant=tenant, kid=kid)
+    return s.header + s.update(data) + s.finish()
 
 
 def plain_size_for(cipher_len: int, header: Header) -> int:
@@ -487,9 +532,21 @@ class SealedObject:
     plain_size: int
 
 
-def seal(data: bytes, original_filename: str, *, tenant: str, config: Optional[EncryptionConfig] = None,
-         object_key: Optional[str] = None) -> SealedObject:
-    """Encrypt a new object (always a fresh DEK)."""
+@dataclass
+class StreamSeal:
+    """A new encrypted object whose bytes are still arriving (6701/N1)."""
+    object_key: str
+    enc_kid: str
+    enc_wrapped_dek: bytes
+    enc_recovery_kid: str
+    enc_wrapped_dek_recovery: bytes
+    enc_filename: str
+    sealer: SegmentSealer
+
+
+def begin_seal(original_filename: str, *, tenant: str, config: Optional[EncryptionConfig] = None,
+               object_key: Optional[str] = None) -> StreamSeal:
+    """Fresh DEK, wrapped for the KMS and the recovery key, before any byte is written."""
     cfg = config or load_config()
     if not cfg.ready:
         raise EncryptionUnavailable("encryption not configured (KMS and recovery key required)")
@@ -497,9 +554,18 @@ def seal(data: bytes, original_filename: str, *, tenant: str, config: Optional[E
     dek = secrets.token_bytes(DEK_SIZE)
     wrapped = cfg.wrapper.wrap(dek, wrap_aad(key, tenant))
     rkid, rwrapped = recovery_wrap(dek, cfg.recovery_public, object_key=key, tenant=tenant)
-    ct = encrypt_bytes(data, dek, object_key=key, tenant=tenant, kid=cfg.wrapper.kid)
     fn = encrypt_filename(original_filename or "", dek, object_key=key, tenant=tenant)
-    return SealedObject(key, ct, cfg.wrapper.kid, wrapped, rkid, rwrapped, fn, len(data))
+    sealer = SegmentSealer(dek, object_key=key, tenant=tenant, kid=cfg.wrapper.kid)
+    return StreamSeal(key, cfg.wrapper.kid, wrapped, rkid, rwrapped, fn, sealer)
+
+
+def seal(data: bytes, original_filename: str, *, tenant: str, config: Optional[EncryptionConfig] = None,
+         object_key: Optional[str] = None) -> SealedObject:
+    """Encrypt a new object (always a fresh DEK)."""
+    st = begin_seal(original_filename, tenant=tenant, config=config, object_key=object_key)
+    ct = st.sealer.header + st.sealer.update(data) + st.sealer.finish()
+    return SealedObject(st.object_key, ct, st.enc_kid, st.enc_wrapped_dek, st.enc_recovery_kid,
+                        st.enc_wrapped_dek_recovery, st.enc_filename, len(data))
 
 
 def unwrap_dek(obj, config: Optional[EncryptionConfig] = None) -> Tuple[bytes, Optional[bytes]]:
