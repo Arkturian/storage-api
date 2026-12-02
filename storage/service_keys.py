@@ -11,7 +11,8 @@ Rules:
     file (mode 0600). Callers see its fingerprint and length, never the value.
   * Only profiles whose rights are fully described by profile, scopes and
     publish kinds are supported (``SUPPORTED``). Keys that need other flags
-    (may_*, is_service) stay an operator task.
+    (may_*) stay an operator task. is_service is set only where the profile
+    itself confines it to storing for a person (ki-ablage, 6701/I21).
   * A scope is one exact name, or ``<kind>:*`` for a kind the profile owns
     (storage/scope_rules.py). Every other wildcard is refused.
   * A profile key never becomes ``tenants.default_api_key``; that would make
@@ -48,6 +49,9 @@ class ProfileRule:
     publish_kinds: frozenset = frozenset()
     fixed_scopes: tuple = ()
     fixed_publish: tuple = ()
+    # 6701/I21: the key may send X-On-Behalf-Of. Only for a profile whose
+    # positive list and upload check keep that to storing (ki-ablage).
+    is_service: bool = False
 
 
 SUPPORTED = {
@@ -58,6 +62,8 @@ SUPPORTED = {
     route_profiles.YOUTUBE_UPLOADER: ProfileRule(scope_required=False, scopes_allowed=False),
     route_profiles.INGEST: ProfileRule(scope_required=False, scopes_allowed=False),
     # 6689/I2: content-api publishes chat attachments and is their only signer.
+    # 6701/I21: api-ai stores encrypted results for a person; no scopes to sign.
+    route_profiles.KI_ABLAGE: ProfileRule(scope_required=False, scopes_allowed=False, is_service=True),
     route_profiles.CHAT_SIGNER: ProfileRule(scope_required=True, scopes_allowed=True,
                                             wildcard_kinds=frozenset({"chat"}),
                                             publish_kinds=frozenset({"chat"}),
@@ -220,7 +226,7 @@ class ServiceKeyService:
 
         value = self._token()
         row = TenantAPIKey(api_key=value, tenant_id=tenant_id, label=label.strip(), is_active=True,
-                           route_profile=profile,
+                           route_profile=profile, is_service=SUPPORTED[profile].is_service,
                            sign_tenants=tenant_id if scopes else None,
                            sign_scopes=",".join(scopes) if scopes else None,
                            publish_families=",".join(publish) if publish else None)
