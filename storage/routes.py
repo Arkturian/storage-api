@@ -8677,6 +8677,86 @@ def create_media_grant(
     return {"object_id": obj.id, "scope": scope, "created": True}
 
 
+# --- Plaintext copy of an own encrypted image (6701/I32) -------------------
+# Contract (post 6701, t-bd38409061c2): cloud-api's portal key (flag
+# may_assert_mensch) sends X-On-Behalf-Of: <owner> and X-Mensch-Direkt: 1 only
+# when the signed-in person herself asks in the portal. Her agents come through
+# cloud-api with the same X-On-Behalf-Of, so the assurance is the only line
+# between them; storage-api checks it, cloud-api guarantees it.
+PLAIN_COPY_CONTEXT = "klartext-kopie:"
+
+
+def _require_mensch_direkt(request: Request, db: Session, current_user) -> str:
+    """The audit label of the assuring key, or 403 mensch_direkt_noetig."""
+    row = _presented_tenant_key(request, db)
+    if (row is None or not bool(getattr(row, "may_assert_mensch", False))
+            or (request.headers.get("x-mensch-direkt") or "").strip() != "1"
+            or not getattr(current_user, "_storage_on_behalf_of", False)):
+        raise HTTPException(status_code=403, detail={
+            "error": "only the owner herself, in the portal, may make a plaintext copy",
+            "code": "mensch_direkt_noetig"})
+    return f"mensch-direkt:{row.label or row.tenant_id}"
+
+
+@router.post("/objects/{object_id}/klartext-kopie", status_code=201)
+async def create_plain_copy(
+    object_id: int,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Decrypt an own encrypted image into a new, private, unencrypted object
+    of the same owner, for a post (media_bind). The original stays encrypted.
+    A second call returns the existing copy (200, created=false)."""
+    from storage import encrypted_io as _eio
+    from storage.encryption import EncryptionError, decrypt_all, unwrap_dek
+    via = _require_mensch_direkt(request, db, current_user)
+    obj = _grant_object(object_id, db)
+    if obj.owner_user_id != current_user.id:
+        raise HTTPException(status_code=404, detail="Not found")  # no existence oracle
+    if not getattr(obj, "encrypted", False):
+        raise HTTPException(status_code=409, detail={
+            "error": "the object is not encrypted; bind it directly", "code": "nicht_verschluesselt"})
+    if not (obj.mime_type or "").lower().startswith("image/"):
+        raise HTTPException(status_code=415, detail={
+            "error": "only images get a plaintext copy", "code": "nur_bilder"})
+    context = f"{PLAIN_COPY_CONTEXT}{obj.id}"
+    existing = (db.query(StorageObject)
+                .filter(StorageObject.owner_user_id == current_user.id, StorageObject.context == context,
+                        StorageObject.tombstoned_at.is_(None))
+                .order_by(StorageObject.id).first())
+    if existing is not None:
+        response.status_code = 200
+        return {"id": existing.id, "kopie_von": obj.id, "encrypted": False, "created": False}
+    tenant = obj.tenant_id or "arkturian"
+    path = generic_storage.encrypted_path_for_key(obj.object_key, tenant)
+    if not path.exists():
+        raise HTTPException(status_code=404, detail={"error": "encrypted file missing", "code": "file_missing"})
+    try:
+        dek, rewrapped = await asyncio.to_thread(unwrap_dek, obj)  # KMS call off the event loop
+        _eio.lazy_rewrap(db, obj, rewrapped)
+        data = await asyncio.to_thread(decrypt_all, path, dek, object_key=obj.object_key, tenant=tenant)
+        name = _eio.real_filename(obj, dek) or f"bild-{obj.id}"
+    except EncryptionError as exc:
+        raise _encryption_http_error(exc)
+    ip = request.headers.get("x-real-ip") or (request.client.host if request.client else None)
+    _eio.log_decrypt(db, obj, _eio.principal_of(current_user, False, None), "klartext-kopie", ip, None)
+    copy = await save_file_and_record(db, owner_user_id=current_user.id, data=data, original_filename=name,
+                                      context=context, is_public=False, tenant_id=tenant,
+                                      mime_type=obj.mime_type)
+    md = dict(copy.metadata_json) if isinstance(copy.metadata_json, dict) else {}
+    md.update({"tenant_id": tenant, "private_media": True, "kopie_von": obj.id,
+               "kopie_am": datetime.now(timezone.utc).isoformat(), "kopie_durch": via})
+    copy.metadata_json = md
+    copy.is_public = False
+    db.commit()
+    _eio.emit_event("encrypted_plain_copy", {"object_id": obj.id, "copy_id": copy.id,
+                                             "owner_user_id": obj.owner_user_id, "tenant_id": tenant, "via": via})
+    print(f"🔓 plain copy object={obj.id} copy={copy.id} owner={current_user.id} via={via}", flush=True)
+    return {"id": copy.id, "kopie_von": obj.id, "encrypted": False, "created": True}
+
+
 @router.get("/objects/{object_id}/grants")
 def list_media_grants(
     object_id: int,

@@ -361,6 +361,11 @@ NO_OBJECT_BYTES = {
     ("POST", "/storage/{asset_id}/tombstone"), ("POST", "/storage/{asset_id}/untombstone"),
 }
 
+# 6701/I32: the one deliberate plaintext path. Only the owner herself in the
+# portal (may_assert_mensch + X-Mensch-Direkt), only a copy of an own encrypted
+# image; the original stays encrypted. Tests: test_klartext_kopie_6701_i32.py.
+BYTES_PLAIN_BY_OWNER = {("POST", "/objects/{object_id}/klartext-kopie")}
+
 
 def _write_routes():
     from admin import routes as admin_routes
@@ -377,7 +382,7 @@ def _write_routes():
 
 
 def test_every_write_route_is_classified():
-    classified = BYTES_ENCRYPTED | BYTES_REFUSED | NO_OBJECT_BYTES
+    classified = BYTES_ENCRYPTED | BYTES_REFUSED | NO_OBJECT_BYTES | BYTES_PLAIN_BY_OWNER
     found = _write_routes()
     assert found - classified == set(), "new write route: decide how it treats a private account"
     assert classified - found == set(), "classified route no longer exists"
