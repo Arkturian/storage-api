@@ -245,3 +245,30 @@ Nur ein ausdrückliches `aus` schaltet die Prüfung ab. Dann wird auch kein Inha
 - Hat der Aufrufer den Dateinamen schon in der URL geschickt (`filename=`), wird er bei erzwungener Verschlüsselung übernommen. Ablehnen nähme ihn nicht mehr aus dem Zugriffsprotokoll.
 - Ein Upload mit `visibility_level` für ein privates Konto antwortet 422 `visibility_conflict`.
 - Interne Ablagen ohne REST-Aufrufer fragen nicht nach: der OpenCloud-Abgleich (`storage/opencloud.py`, kopiert Dateien, die auf der Instanz ohnehin im Klartext liegen), Bilder aus dem Wissensgraphen (`knowledge_graph/pipeline.py`, externe Quelle) und die Tonspur aus einem Video (`storage/service.py`, abgeleitet aus einem bestehenden unverschlüsselten Objekt). Aus verschlüsselten Objekten wird nie etwas abgeleitet.
+
+## Offene Kopie eines eigenen Bildes (Projekt 39 I32)
+
+**Zweck:** Eine Inhaberin eines privaten Kontos gibt bewusst ein eigenes verschlüsseltes Bild als offene Kopie frei, damit sie es in einem Beitrag zeigen kann (`media_bind`, I13b). Das ist der einzige Weg, auf dem Klartext eines privaten Kontos entsteht. Ein Agent kann ihn nicht auslösen.
+
+**Schnittstelle:** `POST /storage/objects/{id}/klartext-kopie`
+- `X-API-KEY`: Schlüssel mit `may_assert_mensch` (nur der Portal-Schlüssel der cloud-api);
+- `X-On-Behalf-Of: <Inhaberin>`;
+- `X-Mensch-Direkt: 1`.
+
+Antwort 201 `{id, kopie_von, encrypted: false, created: true}`. Gibt es die Kopie schon, kommt 200 mit `created: false`.
+
+**Die storage-api prüft:**
+- Flag, Kopf und Person zusammen, sonst 403 `mensch_direkt_noetig`;
+- die Person ist Eigentümerin, sonst 404;
+- das Objekt ist verschlüsselt, sonst 409 `nicht_verschluesselt`;
+- es ist ein Bild, sonst 415 `nur_bilder`.
+
+**Die Kopie** ist ein neues, privates, unverschlüsseltes Objekt der Inhaberin: `private_media`, nicht öffentlich, ohne KI-Analyse, `context` `klartext-kopie:<id>`, Vermerk `kopie_von`, `kopie_am`, `kopie_durch`. Dazu ein Eintrag im Entschlüsselungsprotokoll (`via` `klartext-kopie`) und das Ereignis `encrypted_plain_copy`. Das Original bleibt verschlüsselt.
+
+**Abhängigkeit:** Die cloud-api setzt `X-Mensch-Direkt` nur auf dem Portal-Weg der angemeldeten Inhaberin selbst und verwirft den Kopf eingehend; Agentenwege setzen ihn nie (Cloud-worker). Das kann die storage-api nicht selbst unterscheiden.
+
+**Konfiguration:** Spalte `tenant_api_keys.may_assert_mensch` (nullbar, Nachzug in `database.py`), gesetzt nur durch den Betreiber am Portal-Schlüssel der cloud-api.
+
+**Prüfen:** `tests/test_klartext_kopie_6701_i32.py` (REST, Test-KMS). Die Inventur in `test_privat_upload_6701_n1.py` führt den Weg als eigene Klasse `BYTES_PLAIN_BY_OWNER`.
+
+**Rückweg:** Release zurück. Die Spalte bleibt und schadet dem alten Stand nicht. Schon erstellte Kopien bleiben Objekte der Inhaberin.

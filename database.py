@@ -87,6 +87,7 @@ _TENANT_KEY_COLUMNS = (
     ("may_create_share_links", "BOOLEAN DEFAULT 0"),
     ("may_sign_intern", "BOOLEAN DEFAULT 0"),
     ("may_assert_origin", "BOOLEAN DEFAULT 0"),
+    ("may_assert_mensch", "BOOLEAN DEFAULT 0"),
 )
 
 

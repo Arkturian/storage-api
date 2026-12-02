@@ -70,6 +70,11 @@ class TenantAPIKey(Base):
     # nothing else, e.g. cloud-api for portal uploads of a customer's human.
     # Unlike may_assert_scope it opens no encrypted or granted reads.
     may_assert_origin = Column(Boolean, default=False, nullable=True)
+    # 6701/I32: may assure X-Mensch-Direkt, i.e. that the person of
+    # X-On-Behalf-Of acts herself in the portal (cloud-api's portal key only;
+    # its agent routes never set the header). Opens the plaintext copy of an
+    # own encrypted image and nothing else. Set by ops only.
+    may_assert_mensch = Column(Boolean, default=False, nullable=True)
     # #3230: may mint signed links for encrypted objects (cloud-api's signing
     # key). Other signing keys keep signing everything else. Set by ops only.
     may_sign_encrypted = Column(Boolean, default=False, nullable=True)
