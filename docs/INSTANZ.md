@@ -272,3 +272,29 @@ Antwort 201 `{id, kopie_von, encrypted: false, created: true}`. Gibt es die Kopi
 **Prüfen:** `tests/test_klartext_kopie_6701_i32.py` (REST, Test-KMS). Die Inventur in `test_privat_upload_6701_n1.py` führt den Weg als eigene Klasse `BYTES_PLAIN_BY_OWNER`.
 
 **Rückweg:** Release zurück. Die Spalte bleibt und schadet dem alten Stand nicht. Schon erstellte Kopien bleiben Objekte der Inhaberin.
+
+## KI-Analyse über das Gateway nur mit Recht (#4763)
+
+**Zweck:** Eine KI-Analyse kostet Geld. Ruft ein Agent oder Mensch über das MCP-Gateway eine Analyse ab, braucht er dafür ein Recht. Vorher konnte jeder mit einem Upload-Werkzeug `ai_mode=vision|full` wählen.
+
+**Regel** (`storage/ki_recht.py`):
+- Für eingeschränkte Anfragen mit `X-Grant-Scope-Restrict` (über das Gateway, nicht als Superadmin) gilt: Wer KI anfordert, braucht `X-Caller-Ki-Analyse: 1`. Den Kopf glaubt storage-api nur einem aktiven Schlüssel mit `may_assert_scope` (Gateway-Schlüssel) oder dem Master. Sonst gibt es **403 `ki_analyse_recht_fehlt`**, bevor etwas gespeichert oder eingereiht wird.
+- **KI anfordern** heißt:
+  - `ai_mode` außer `none`/`safety` bei `/upload`, `/upload-ticket` (geprüft beim Anlegen des Tickets) und `/upload-chunk`;
+  - `analyze=true` bei `/fetch`;
+  - `/objects/{id}/analyze` und `/analyze-async/{id}`.
+- **Frei bleiben:**
+  - `none` und `safety` (die Schutzprüfung);
+  - verschlüsselte Uploads, denn sie bekommen nie KI;
+  - Anfragen ohne Einschränkung, also Dienstschlüssel für sich selbst, Master und Superadmin.
+- **Wann das Gateway den Kopf setzt:** Es setzt ihn, wenn das geprüfte JWT `storage:ki:analyse` trägt oder den ganzen Storage-Server deckt (`mcp:storage:*`, `mcp:*:*`, `mcp:*`, `*`). Das hat AuthAPI am 02.12.2026 festgelegt.
+
+**Konfiguration:** keine. Das Recht `storage:ki:analyse` steht im Katalog der auth-api (Klasse GELD).
+
+**Prüfen:** `tests/test_ki_recht_4763.py`. Am Kern: Ein agent-base-Token über das Gateway mit `ai_mode=vision` ergibt 403, ein developer-Token kommt durch.
+
+**Rückweg:** storage-api auf den Stand vor #4763 zurückstellen; damit ist die Sperre aus. Kopf und Recht schaden ohne die Sperre nicht.
+
+**Grenzen:**
+- Einbettung (`/objects/{id}/embed`, `/kg/embed`) ist nicht erfasst.
+- Ein Dienst mit eigenem Schlüssel entscheidet weiter selbst über `ai_mode`.

@@ -698,6 +698,7 @@ def build_hls_url(tenant_id: str, basename: str) -> str:
 from storage import grant_restrict as _grant_restrict  # noqa: E402
 from storage import origin_tenant as _origin_tenant  # noqa: E402
 from storage import tenant_wall as _tenant_wall  # noqa: E402
+from storage import ki_recht as _ki_recht  # noqa: E402  #4763
 
 
 def _grant_restriction_gate(request: Request) -> None:
@@ -2281,6 +2282,7 @@ async def create_upload_ticket(
     asked_encrypted = encrypted
     if not encrypted and await _privat_pflicht(db, current_user, grant_scope):
         encrypted = True  # Projekt 39 N1: a private account's upload is stored encrypted
+    _ki_recht.pruefen(request, db, verlangt=not encrypted and _ki_recht.modus_kostet(ai_mode))  # #4763
     visibility_level = _check_level_request(visibility_level, private, encrypted)
     # The name rule follows what the caller asked for: a name already sent in
     # the URL is taken as it is (refusing would not take it out of the log).
@@ -2740,6 +2742,7 @@ async def upload_chunk(
     if (not encrypted and upload_id not in _UPLOAD_CHUNKS
             and await _privat_pflicht(db, current_user, grant_scope)):
         encrypted = True  # Projekt 39 N1; later chunks follow the session
+    _ki_recht.pruefen(request, db, verlangt=not encrypted and _ki_recht.modus_kostet(ai_mode))  # #4763
     visibility_level = _check_level_request(visibility_level, private, encrypted)
     filename = _resolve_upload_filename(filename, x_filename, asked_encrypted)
     if encrypted:
@@ -3202,6 +3205,7 @@ async def upload_file(
         _check_encrypted_upload(storage_mode, reference_path, external_uri, hls_result, reference_id,
                                 owner_email, file)
     _check_reference_upload(storage_mode, reference_path, current_user, db)
+    _ki_recht.pruefen(request, db, verlangt=not encrypted and _ki_recht.modus_kostet(ai_mode))  # #4763
     visibility_level = _check_level_request(visibility_level, private, encrypted)
     if visibility_level:
         is_public = False  # #3329: a level is never public
@@ -3703,6 +3707,7 @@ async def fetch_and_store_remote(
     if await _privat_pflicht(db, current_user, _fetch_scope, payload.owner_email):
         # Projekt 39 N1: /fetch stores what a remote server sends, unencrypted.
         raise _privat_unverschluesselt("a remote fetch")
+    _ki_recht.pruefen(request, db, verlangt=bool(payload.analyze))  # #4763
     payload.visibility_level = _check_level_request(payload.visibility_level, payload.private)
     if payload.visibility_level:
         payload.is_public = False  # #3329
@@ -3947,6 +3952,7 @@ async def analyze_existing_object(
     _refuse_encrypted(obj)
     if obj.owner_user_id != current_user.id and not _is_privileged_admin(current_user, db):
         raise HTTPException(status_code=403, detail="Forbidden")
+    _ki_recht.pruefen(request, db, verlangt=True)  # #4763
 
     try:
         file_path = generic_storage.absolute_path_for_key(obj.object_key, obj.tenant_id)
@@ -7892,6 +7898,7 @@ async def admin_trigger_processing(
 @router.post("/analyze-async/{object_id}")
 async def analyze_async(
     object_id: int,
+    request: Request,
     mode: str = "quality",  # "fast" or "quality"
     ai_tasks: Optional[str] = Query(None, description="CSV/JSON list: safety,vision,product,embedding,kg,notify"),
     ai_vision_mode: Optional[str] = Query(None, description="auto|generic|product"),
@@ -7928,6 +7935,7 @@ async def analyze_async(
     # Check permissions
     if storage_obj.owner_user_id != current_user.id and not _is_privileged_admin(current_user, db):
         raise HTTPException(status_code=403, detail="Forbidden")
+    _ki_recht.pruefen(request, db, verlangt=True)  # #4763
 
     # Prepare context overrides (metadata, descriptions, etc.)
     context_overrides: Dict[str, Any] = {}
