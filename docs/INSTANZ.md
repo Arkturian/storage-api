@@ -274,6 +274,8 @@ Antwort 201 `{id, kopie_von, encrypted: false, created: true}`. Gibt es die Kopi
 
 **Prüfen:** `tests/test_klartext_kopie_6701_i32.py` (REST, Test-KMS). Die Inventur in `test_privat_upload_6701_n1.py` führt den Weg als eigene Klasse `BYTES_PLAIN_BY_OWNER`.
 
+**Mandant (#4870):** Entschlüsselt und abgelegt wird unter dem Mandanten des Objekts. Trägt ein Objekt keinen (Altbestand, die Spalte ist nullbar), gibt es keine Kopie: 409 `mandant_unbekannt`, nichts wird entschlüsselt. Am Kern hatte am 03.12. kein Objekt einen leeren Mandanten.
+
 **Rückweg:** Release zurück. Die Spalte bleibt und schadet dem alten Stand nicht. Schon erstellte Kopien bleiben Objekte der Inhaberin.
 
 ## KI-Analyse über das Gateway nur mit Recht (#4763)

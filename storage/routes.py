@@ -8748,7 +8748,12 @@ async def create_plain_copy(
     if existing is not None:
         response.status_code = 200
         return {"id": existing.id, "kopie_von": obj.id, "encrypted": False, "created": False}
-    tenant = obj.tenant_id or "arkturian"
+    # #4870: the copy is decrypted and stored under the object's own tenant. An
+    # object without one is not guessed onto the operator tenant: no copy.
+    tenant = (obj.tenant_id or "").strip()
+    if not tenant:
+        raise HTTPException(status_code=409, detail={
+            "error": "the object carries no tenant; no plaintext copy is made", "code": "mandant_unbekannt"})
     path = generic_storage.encrypted_path_for_key(obj.object_key, tenant)
     if not path.exists():
         raise HTTPException(status_code=404, detail={"error": "encrypted file missing", "code": "file_missing"})

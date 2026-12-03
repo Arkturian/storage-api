@@ -170,3 +170,39 @@ def test_plaintext_object_409_and_non_image_415(env):
     assert pdf.status_code == 200, pdf.text
     r = _copy(env, DIREKT, oid=pdf.json()["id"])
     assert r.status_code == 415 and r.json()["detail"]["code"] == "nur_bilder"
+
+
+def test_object_without_tenant_gets_no_copy_4870(env):
+    """#4870: an old object without tenant_id was decrypted and copied under the
+    hard-coded operator tenant. Now: 409 mandant_unbekannt, nothing stored."""
+    s = env.S()
+    s.get(StorageObject, env.oid).tenant_id = None
+    s.commit()
+    s.close()
+    before = _count(env)
+    r = _copy(env, DIREKT)
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"]["code"] == "mandant_unbekannt"
+    assert _count(env) == before
+
+
+def test_copy_keeps_the_objects_own_tenant_4870(env):
+    """Positive control: an encrypted image of another tenant gets its copy under that tenant."""
+    from tenancy.config import get_tenant_id, get_tenant_id_optional
+    env.c.app.dependency_overrides[get_tenant_id] = lambda: "p3"
+    env.c.app.dependency_overrides[get_tenant_id_optional] = lambda: "p3"
+    r = env.c.post("/storage/upload", headers={"X-API-KEY": OWNER_KEY},
+                   files={"file": ("p3.png", IMAGE, "image/png")}, data={"encrypted": "true"})
+    assert r.status_code == 200 and r.json()["encrypted"] is True, r.text
+    oid = r.json()["id"]
+    s = env.S()
+    assert s.get(StorageObject, oid).tenant_id == "p3"
+    s.close()
+    c = _copy(env, DIREKT, oid)
+    assert c.status_code == 201, c.text
+    s = env.S()
+    copy = s.get(StorageObject, c.json()["id"])
+    assert copy.tenant_id == "p3" and copy.metadata_json["tenant_id"] == "p3"
+    s.close()
+    got = env.c.get(f"/storage/media/{c.json()['id']}", headers={"X-API-KEY": OWNER_KEY})
+    assert got.status_code == 200 and got.content == IMAGE
