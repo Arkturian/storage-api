@@ -300,6 +300,8 @@ Antwort 201 `{id, kopie_von, encrypted: false, created: true}`. Gibt es die Kopi
 - `/fetch` reihte ohne `ai_mode` ein, also mit der Vorgabe `full`. Damit lief auch bei `analyze=false` eine bezahlte Analyse, für jeden Aufrufer. Jetzt gilt `none`, außer bei `analyze=true`.
 - Der Zweig für Audio-WebM reihte die Analyse auch bei `ai_mode=none` ein.
 
+**Ausgerollt am Kern:** 03.12.2026, 2cd4308 (mit #4754, #4821, #4830), nach dem Gateway mcp-server 6467d08 (06:25:43Z). Rückweg geprobt am 03.12.2026: zurück auf f0a1a6e um 06:34:44Z, Health grün 06:34:49Z; wieder vor auf 2cd4308 um 06:34:55Z, Health grün 06:35:00Z; Worker beide Male aktiv.
+
 **Rückweg:** storage-api auf den Stand vor #4763 zurückstellen; damit ist die Sperre aus. Kopf und Recht schaden ohne die Sperre nicht.
 
 **Grenzen:**
