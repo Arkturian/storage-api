@@ -2282,7 +2282,7 @@ async def create_upload_ticket(
     """
     import secrets as _secrets
 
-    grant_scope = _check_upload_scope(grant_scope)
+    grant_scope = _mit_person(db, _check_upload_scope(grant_scope))  # #4969
     asked_encrypted = encrypted
     if not encrypted and await _privat_pflicht(db, current_user, grant_scope):
         encrypted = True  # Projekt 39 N1: a private account's upload is stored encrypted
@@ -2737,7 +2737,7 @@ async def upload_chunk(
     what matters is that every index 0..total_chunks-1 has been seen exactly once.
     Returns {received, missing} while incomplete, and the storage object once done.
     """
-    grant_scope = _check_upload_scope(grant_scope)
+    grant_scope = _mit_person(db, _check_upload_scope(grant_scope))  # #4969
     asked_encrypted = encrypted
     if (not encrypted and upload_id not in _UPLOAD_CHUNKS
             and await _privat_pflicht(db, current_user, grant_scope)):
@@ -3189,7 +3189,8 @@ async def upload_file(
     tenant_id: Optional[str] = Depends(get_tenant_id),
 ):
     await _check_ingest_upload(request, db)
-    if not encrypted and await _privat_pflicht(db, current_user, _check_upload_scope(grant_scope), owner_email):
+    grant_scope = _mit_person(db, _check_upload_scope(grant_scope))  # #4969
+    if not encrypted and await _privat_pflicht(db, current_user, grant_scope, owner_email):
         # Projekt 39 N1: a private account's upload is always stored encrypted,
         # whatever the caller asked for. Ways that cannot be encrypted are refused.
         if storage_mode != "copy" or reference_path or external_uri:
@@ -3221,7 +3222,6 @@ async def upload_file(
             check_url_resolvable(external_uri)
         except OutboundBlocked as exc:
             raise HTTPException(status_code=400, detail={"error": str(exc), "code": "outbound_blocked"})
-    grant_scope = _check_upload_scope(grant_scope)
     if not (reference_id and hls_result):
         _reject_scope_for_foreign_owner(grant_scope, owner_email, current_user)
     import logging
@@ -3703,7 +3703,7 @@ async def fetch_and_store_remote(
     api_key_header: str = Security(_APIKeyHeader(name="X-API-KEY", auto_error=True)),
     tenant_id: str = Depends(get_tenant_id),
 ):
-    _fetch_scope = _check_upload_scope(payload.grant_scope)
+    _fetch_scope = _mit_person(db, _check_upload_scope(payload.grant_scope))  # #4969
     if await _privat_pflicht(db, current_user, _fetch_scope, payload.owner_email):
         # Projekt 39 N1: /fetch stores what a remote server sends, unencrypted.
         raise _privat_unverschluesselt("a remote fetch")
@@ -8973,6 +8973,22 @@ def _check_upload_scope(scope: Optional[str]) -> Optional[str]:
     from storage import scope_rules
     if any(scope_rules.is_reserved(s) for s in scopes):
         raise HTTPException(status_code=403, detail={"error": "this scope kind is bound only through /grants/share", "code": "scope_reserved"})
+    if len(scopes) > _MAX_UPLOAD_SCOPES:
+        raise HTTPException(status_code=422, detail={"error": f"at most {_MAX_UPLOAD_SCOPES} scopes", "code": "too_many_scopes"})
+    return ",".join(scopes)
+
+
+def _mit_person(db: Session, scope: Optional[str]) -> Optional[str]:
+    """#4969: add the scope of the person behind the gateway (X-Caller-Person).
+
+    The person comes first, so a list at the limit still binds them; the
+    caller's own scopes follow. Without a trusted, known person: unchanged.
+    """
+    from storage import caller_person
+    person = caller_person.scope(db)
+    if not person:
+        return scope
+    scopes = list(dict.fromkeys([person, *[s for s in (scope or "").split(",") if s]]))
     if len(scopes) > _MAX_UPLOAD_SCOPES:
         raise HTTPException(status_code=422, detail={"error": f"at most {_MAX_UPLOAD_SCOPES} scopes", "code": "too_many_scopes"})
     return ",".join(scopes)

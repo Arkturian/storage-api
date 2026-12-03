@@ -310,6 +310,26 @@ Antwort 201 `{id, kopie_von, encrypted: false, created: true}`. Gibt es die Kopi
 - Einbettung (`/objects/{id}/embed`, `/kg/embed`) ist nicht erfasst.
 - Ein Dienst mit eigenem Schlüssel entscheidet weiter selbst über `ai_mode`.
 
+## Uploads eines Menschen über das Gateway (#4969)
+
+**Zweck:** Ein Mensch, der über das MCP-Gateway arbeitet, etwa über den ChatGPT-Connector, hat keinen eigenen Storage-Scope. Sein Upload war bisher an niemanden gebunden: weder er noch der gemeinte Agent kam danach heran (Anlass 138517). Ja von Alex am 03.12. für Stufe 1.
+
+**Wie:**
+- Das Gateway schickt `X-Caller-Person` mit der E-Mail aus dem geprüften JWT, nur für Menschen.
+- Die storage-api glaubt den Kopf nur einem aktiven Schlüssel mit `may_assert_scope` (dem Gateway) oder dem Master. `may_assert_origin` reicht nicht (`storage/caller_person.py`).
+- Bei Upload, Upload-Ticket, Upload in Stücken und `/fetch` bindet sie `cloud-user:<Nummer>` eines **bestehenden** Principals, vor den übrigen `grant_scope` (`_mit_person`).
+- Unbekannte Adresse: nichts wird gebunden und **kein Principal angelegt**. Ein Admin-Principal oder `*@api` zählt ebenso nicht.
+- Mit `share_with` gibt das Gateway die Scopes der genannten Agenten als `grant_scope` mit. Die Datei landet dann beim Menschen und beim Agenten.
+- Ist die Person ein privates Konto, greift wie sonst die Pflicht zur Verschlüsselung (Projekt 39 N1).
+
+**Nicht geändert:** Lesen. Über den Connector bleibt `X-Grant-Scope-Restrict` eingeschränkt, der Mensch sieht dort nicht seine privaten Dateien. Das wäre Stufe 2 und ist nicht freigegeben.
+
+**Prüfen:**
+- Upload über den Connector: Die Antwort trägt `grant_scope` mit `cloud-user:<n>`. Im Portal liegt die Datei bei dem Menschen.
+- Tests: `tests/test_caller_person_4969.py`.
+
+**Rückweg:** Revert. Neue Uploads sind dann wieder ungebunden. Schon geschriebene Grants bleiben und schaden nicht. Reihenfolge beim Ausrollen: zuerst storage-api (ohne den Kopf ändert sich nichts), dann das Gateway.
+
 ## Freigabe-Host aus der Config-API (#4754)
 
 **Zweck:** Die Basis der Freigabe-Adresse (`https://files.<portal_fqdn>`) kommt je Instanz aus der Config-API. Bisher lieferte sie nur die Variable.

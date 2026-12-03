@@ -600,6 +600,8 @@ from storage.grant_restrict import GrantScopeNeedsKey  # noqa: E402
 app.add_middleware(GrantScopeNeedsKey)
 from storage.origin_tenant import CallerTenantHeader  # noqa: E402
 app.add_middleware(CallerTenantHeader)
+from storage.caller_person import CallerPersonHeader  # noqa: E402
+app.add_middleware(CallerPersonHeader)  # #4969
 
 # #3627: stays the outermost layer. The HEAD /storage/media answer is a
 # middleware of its own; registered inside it, this gate never saw those calls.
