@@ -22,8 +22,9 @@ the superadmin through the gateway) are judged as before.
 Only `none` is free. `safety` was free at first, but it is a safety-only
 check for images alone: for video, audio and text the pipeline runs the full
 analysis (process_video_analysis / process_text_analysis plus embedding),
-Cloud-Security 02.12.2026, M2. The gateway already turns safety into none for
-assets_upload. Any other value of ai_mode counts as paid (fail closed).
+Cloud-Security 02.12.2026, M2. The gateway turns safety into none only on the
+TICKET and CHUNK paths of assets_upload; the plain base64 path passes it on.
+Any other value of ai_mode counts as paid (fail closed).
 """
 from __future__ import annotations
 
