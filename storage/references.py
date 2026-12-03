@@ -51,8 +51,9 @@ Clock = Callable[[], datetime]
 # No roots in the code (#4561): an instance without these variables has
 # reference mode switched off (403 reference_forbidden). arkserver sets its
 # operator paths in storage-api.service.d/70-reference-roots-4561.conf; a
-# customer instance gets its tenant roots from tenant.yaml through the
-# customer run, only while the Config-API function storage_referenzen is on.
+# customer instance gets its tenant roots from the control host's
+# ~/agentos-tenants/<instance>/storage-referenzen.yaml through the customer
+# run, only while the Config-API function storage_referenzen is on.
 
 def _resolve_roots(parts) -> list:
     roots = []

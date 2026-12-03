@@ -158,7 +158,7 @@ Zuletzt geprobt: 01.12.2026 auf arkserver. Zurück auf a6b2f85 um 01:30:30Z, Hea
 | Wert | Quelle | Bedeutung |
 |---|---|---|
 | `STORAGE_REFERENCE_ROOTS` | am Kern: Drop-in `storage-api.service.d/70-reference-roots-4561.conf` (Spiegel unter `systemd/`) | Wurzeln für echte Admins, durch `:` getrennt |
-| `STORAGE_REFERENCE_TENANT_ROOTS` | Kundeninstanz: Kundenlauf aus `tenant.yaml` `storage.referenz_wurzeln`, nur solange die Funktion `storage_referenzen` in der Config-API für die Instanz `an` ist | Wurzeln je Mandantenschlüssel, `mandant=/pfad;mandant=/pfad2` |
+| `STORAGE_REFERENCE_TENANT_ROOTS` | Kundeninstanz: Kundenlauf aus `~/agentos-tenants/<instanz>/storage-referenzen.yaml` (`referenz_wurzeln: {<mandant>: [<pfad>, …]}`, am Steuerrechner, Cloud-release), nur solange die Funktion `storage_referenzen` in der Config-API für die Instanz `an` ist | Wurzeln je Mandantenschlüssel, `mandant=/pfad;mandant=/pfad2` |
 
 - **Leer oder nicht gesetzt heißt aus:** Registrieren ergibt 403 `reference_forbidden`.
 - **Hinter dem MCP-Gateway** zählt der Mandant des Aufrufers (`X-Caller-Tenant`, geglaubt nur vom Gateway- bzw. Hauptschlüssel), nie der Schlüssel des Gateways selbst. Ein Agent bekommt also nie die Admin-Wurzeln. Beim Lesen gelten zusätzlich die Wurzeln des `origin_tenant` des Objekts.
@@ -166,7 +166,7 @@ Zuletzt geprobt: 01.12.2026 auf arkserver. Zurück auf a6b2f85 um 01:30:30Z, Hea
 - Die Pfade sind Projektdaten des Kunden. Sie gehören nie in die Config-API und nie in `tenants.json`.
 
 **Einrichten:**
-1. Wurzel in `tenant.yaml` eintragen und die Funktion in der Config-API einschalten (Config).
+1. Wurzel in `~/agentos-tenants/<instanz>/storage-referenzen.yaml` eintragen (Cloud-release, je Ablage eine Zeile) und die Funktion in der Config-API einschalten (Config).
 2. Kundenlauf fahren.
 3. Registrieren per MCP `assets_register_reference(path=…)` (Vorgabe privat, ohne KI) oder REST `POST /storage/upload` mit `storage_mode=reference` und `reference_path`, ohne Datei.
 
