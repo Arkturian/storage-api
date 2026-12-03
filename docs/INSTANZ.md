@@ -345,3 +345,17 @@ Welche Wege der Freigabe-Host ausliefert, legt der nginx-vhost fest, nicht die s
 Die Zahlen kommen direkt aus der Vektorablage. Das Modul mit dem OpenAI-Client wird nur mit Schlüssel geladen; vorher scheiterte der Aufruf ohne Schlüssel schon beim Import.
 
 **Rückweg:** Revert.
+
+## Einstufung beim Hochladen: entfernt (#3391, #3413)
+
+Der Schatten, in dem Jev zwischen „privat“ und „personal“ vorschlug, lief vom 19.11. bis 03.12.2026. Am 03.12.2026 wurde er ganz entfernt, Code und Drop-in `einstufung.conf` (Entscheid Cloud d9b2db23). Privat bleibt Vorgabe.
+
+**Auswertung** (Issue #3413, Kommentare 17760, 17769, 17786):
+- 404 Uploads, 0 Fehler, 0,0046 $ insgesamt.
+- Bei Schwelle 0,8 wären 57 (14 %) für den ganzen Mandanten lesbar geworden.
+- Kein Besitzer hat eine Stufe geändert, es gibt also keine echten Etiketten.
+- Empfehlung von AiApi und Storage für einen späteren Versuch: Schwelle 0,9 und die feste Regel „ohne Schlagwort, Kontext und Sammlung immer privat“.
+
+Die alten Einträge `metadata_json.einstufung_schatten` an den 404 Objekten bleiben stehen. Sie enthalten nur Vorschlag, Quelle und Zahlen, keine Namen.
+
+**Rückweg:** Revert.
