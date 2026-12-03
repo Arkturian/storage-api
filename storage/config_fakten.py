@@ -110,3 +110,74 @@ def freigabe_adresse(snap: Optional[Schnappschuss] = None) -> str:
               f"{len(wert) if isinstance(wert, str) else '-'}), Freigabe-Host aus", flush=True)
         return ""
     return os.getenv(FREIGABE_ENV_ALT, "").strip().rstrip("/")
+
+
+# #4898: every host the share links of this instance may be opened under,
+# e.g. the portal name and the customer's display name. New links keep using
+# freigabe_adresse(); this list only lets older links work under a second
+# name. Recognising a host is no rights gate, it only picks the redirect form
+# (token and signature decide whether a link is valid), so a bad value can
+# break a link but never open one.
+FREIGABE_HOSTS = "storage.freigabe_hosts"
+
+
+def _netloc(basis: str) -> str:
+    return basis[len("https://"):]
+
+
+def freigabe_hosts(snap: Optional[Schnappschuss] = None) -> frozenset:
+    """Lower-case ``host[:port]`` of every recognised share host.
+
+    Always contains the host of :func:`freigabe_adresse` (if any). With the
+    key ``storage.freigabe_hosts`` (a list of ``https://<host>[:port]``) its
+    hosts are added. A list with any malformed entry is a Config-API error:
+    logged, and only the base host is recognised.
+    """
+    s = snap if snap is not None else _shared()
+    basis = freigabe_adresse(s)
+    hosts = {_netloc(basis).lower()} if basis else set()
+    try:
+        werte = s.werte()
+    except SchnappschussFehlt:
+        werte = {}
+    if FREIGABE_HOSTS not in werte:
+        return frozenset(hosts)
+    liste = werte[FREIGABE_HOSTS]
+    if not isinstance(liste, list) or not all(isinstance(w, str) and _FREIGABE_RE.match(w) for w in liste):
+        print(f"⚠️ config-fakten: {FREIGABE_HOSTS} ungueltig ({type(liste).__name__}), nur die Freigabe-Adresse gilt",
+              flush=True)
+        return frozenset(hosts)
+    return frozenset(hosts | {_netloc(w) for w in liste})
+
+
+# #4899: browser origins allowed to call this storage-api cross-origin (the
+# portal names of the instance). With the key the snapshot alone decides;
+# without it (or without a readable snapshot) the old CORS_ORIGINS applies.
+CORS_URSPRUENGE = "storage.cors_ursprunge"
+_URSPRUNG_RE = re.compile(r"^https://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$")
+
+
+def cors_ursprunge(snap: Optional[Schnappschuss] = None) -> Optional[frozenset]:
+    """The allowed origins from the snapshot, or None if the key is missing.
+
+    Entries must be ``https://<host>`` in lower case, without path or port.
+    A malformed entry is dropped and logged; a value that is not a list
+    allows no foreign origin at all (same-origin calls are not affected).
+    """
+    s = snap if snap is not None else _shared()
+    try:
+        werte = s.werte()
+    except SchnappschussFehlt:
+        return None
+    if CORS_URSPRUENGE not in werte:
+        return None
+    liste = werte[CORS_URSPRUENGE]
+    if not isinstance(liste, list):
+        print(f"⚠️ config-fakten: {CORS_URSPRUENGE} ist keine Liste ({type(liste).__name__}), kein fremder Ursprung",
+              flush=True)
+        return frozenset()
+    gut = frozenset(w for w in liste if isinstance(w, str) and _URSPRUNG_RE.match(w))
+    if len(gut) != len(liste):
+        print(f"⚠️ config-fakten: {CORS_URSPRUENGE}: {len(liste) - len(gut)} ungueltige(r) Eintrag/Eintraege verworfen",
+              flush=True)
+    return gut

@@ -335,6 +335,40 @@ Welche Wege der Freigabe-Host ausliefert, legt der nginx-vhost fest, nicht die s
 
 **Rückweg:** Revert. Dann gilt allein die Variable.
 
+### Mehrere Namen des Freigabe-Hosts (#4898)
+
+**Zweck:** Ein Kunde bekommt einen Anzeigenamen (etwa `files.agentos.neo-it.net` neben `files.neoit.arkturian.com`). Links, die unter dem alten Namen hinausgegangen sind, sollen weiter gehen.
+
+- **Quelle:** Schnappschuss `storage.freigabe_hosts` (`freigabe_hosts()`), eine Liste von `https://<host>[:port]` mit demselben Muster wie die Adresse. Die Config-API leitet sie aus allen Namen der Oberfläche `storage-freigabe` ab (Zeile `portal`, mit `anzeige_unterdomains: bereit` auch `anzeige`).
+- **Wirkung:** Erkannt wird die Liste plus der Host der Adresse. Neue Links nehmen weiter allein `storage.freigabe_adresse`.
+- **Ohne Schlüssel:** Es gilt nur die Adresse, wie vorher.
+- **Ungültige Liste** (kein Array oder ein Eintrag falsch): Sie wird geloggt, und es gilt nur die Adresse.
+- **Kein Rechte-Tor:** Die Erkennung wählt nur die Form der Weiterleitung (`/<id>/<name>` statt `/storage/media/<id>`). Ob ein Link gilt, entscheiden Token und Signatur. Ein falscher Wert kann einen Link brechen, aber keinen öffnen.
+  - Warum es ohne Liste bricht: Der files-vhost lässt nur `/s/…` und `/<id>[/<name>]` durch. Ein nicht erkannter Host bekommt `/storage/media/…` und damit 404 von nginx.
+- **Reihenfolge beim Umstellen:** erst die Liste mit beiden Hosts, dann die Basis. vhost und Zertifikat für den neuen Namen müssen vorher stehen.
+- **Tests:** `tests/test_freigabe_hosts_4898.py`.
+- **Rückweg:** Revert. Dann gilt nur noch die Adresse, und alte Links unter einem zweiten Namen gehen nicht mehr.
+
+## CORS-Ursprünge aus der Config-API (#4899)
+
+**Zweck:** Das Portal einer Kundeninstanz ruft die storage-api unter seinem Anzeigenamen fremd-ursprünglich auf (#4897: Die Vorschau eines signierten Links scheiterte ohne `Access-Control-Allow-Origin`).
+
+**Konfiguration:**
+- **Quelle:** Schnappschuss `storage.cors_ursprunge` (`storage/config_fakten.py` `cors_ursprunge()`, geprüft in `storage/cors.py`). Es ist eine Liste von `https://<host>`, kleingeschrieben, ohne Pfad und ohne Port. Abgeleitet wird sie aus denselben Fakten wie `portal.ursprunge`: bei Kunden Portal und Anzeigename, am Kern die cloud2-Namen.
+- **Mit Schlüssel** entscheidet allein der Schnappschuss.
+- **Ohne Schlüssel oder ohne Schnappschuss** gilt `CORS_ORIGINS` aus der Umgebung, wie vorher. Ohne Variable gilt die Vorgabe in `config.py`.
+- **Ungültige Einträge** fallen weg und werden geloggt. Ist der Wert keine Liste, ist kein fremder Ursprung erlaubt. Gleicher Ursprung ist davon nie betroffen.
+- **Ohne Neustart:** Die Prüfung fragt den Schnappschuss je Anfrage. Neu gelesen wird er nur bei neuer mtime.
+
+**Wo es wirkt:**
+- In der CORSMiddleware (`UrsprungsCORSMiddleware`) und im HEAD-Zweig für `/storage/media/{id}` (`_apply_cors_for_head`).
+- **Bei Kunden** reicht nginx `/svc/storage/` ohne eigene CORS-Köpfe durch. Dort gilt also diese Liste.
+- **Am Kern** spiegelt nginx (`/etc/nginx/sites-enabled/storage-api`) jeden Origin und blendet die Köpfe der storage-api aus. Ausnahme ist `/storage/upload-stream`. Bevor nginx am Kern eng wird, braucht die Liste dort die volle Menge (content, tree …).
+
+**Prüfen:** Signierten Link mit `Origin: https://<anzeige>` holen: Es kommt ACAO mit genau diesem Ursprung und `Vary: Origin`. Ein fremder Ursprung bekommt kein ACAO. Tests: `tests/test_cors_ursprunge_4899.py`.
+
+**Rückweg:** Revert. Dann gilt allein `CORS_ORIGINS`, und der Anzeigename bekommt bei Kunden wieder kein ACAO.
+
 ## Wissensgraph prüfen (#4830)
 
 **Prüfen:** `GET /storage/kg/health` mit einem Schlüssel der Instanz.

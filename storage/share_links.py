@@ -24,7 +24,7 @@ import re
 import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Optional
-from urllib.parse import quote, urlencode, urlparse
+from urllib.parse import quote, urlencode
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import Response
@@ -205,12 +205,12 @@ def revoke_share_link(
 
 
 def _is_share_host(request: Request) -> bool:
-    from storage.config_fakten import freigabe_adresse
-    base = freigabe_adresse()  # #4754: Config-API, sonst STORAGE_SHARE_BASE_URL
-    if not base:
-        return False
+    from storage.config_fakten import freigabe_hosts
+    # #4754/#4898: the share host of freigabe_adresse plus storage.freigabe_hosts
+    # (older names, so links handed out under them keep working).
+    hosts = freigabe_hosts()
     host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").split(",")[0].strip().lower()
-    return bool(host) and host == (urlparse(base).netloc or "").lower()
+    return bool(host) and host in hosts
 
 
 def _not_found() -> HTTPException:

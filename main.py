@@ -30,7 +30,7 @@ install_access_log_redaction()
 import os
 import re
 from fastapi import FastAPI, Request, Response
-from fastapi.middleware.cors import CORSMiddleware
+from storage import cors as _cors
 from storage import routes as storage_routes
 from tenancy import routes as tenant_routes
 from admin import routes as admin_routes
@@ -141,10 +141,11 @@ async def startup():
 async def shutdown():
     await disconnect_db()
 
-# CORS
+# CORS (#4899): storage.cors_ursprunge from the Config-API, else CORS_ORIGINS
+_CORS = _cors.standard_pruefung()
 app.add_middleware(
-    CORSMiddleware,
-    allow_origins=settings.CORS_ORIGINS,
+    _cors.UrsprungsCORSMiddleware,
+    pruefung=_CORS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -180,8 +181,7 @@ def _apply_cors_for_head(headers: dict, request: Request) -> dict:
     """
     origin = request.headers.get("origin")
     if origin:
-        allowed = settings.CORS_ORIGINS or []
-        if "*" in allowed or origin in allowed:
+        if _CORS.erlaubt(origin):
             headers["Access-Control-Allow-Origin"] = origin
             headers["Vary"] = "Origin"
             headers["Access-Control-Allow-Credentials"] = "true"
