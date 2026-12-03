@@ -60,13 +60,13 @@ def env(tmp_path, monkeypatch):
     E.DEK_CACHE.clear()
 
     asked = []
-    state = SimpleNamespace(schalter=True, down=False)
+    state = SimpleNamespace(schalter=True, down=False, privat={PRIVATE_PERSON, PRIVATE_AGENT})
 
     async def auth_api(art, wert):
         asked.append((art, wert))
         if state.down:
             raise P.PrivatStatusUnbekannt("auth-api http 503")  # noqa: only reached with N1
-        return wert in (PRIVATE_PERSON, PRIVATE_AGENT)
+        return wert in state.privat
 
     if P is not None and hasattr(P, "PrivatTor"):
         monkeypatch.setattr(P, "_tor", P.PrivatTor(P.PrivatKonten(auth_api), lambda: state.schalter))
@@ -460,3 +460,16 @@ def test_no_byte_route_stores_plaintext_of_a_private_account(env, route):
         assert r.status_code == 422, r.text
         assert r.json()["detail"]["code"] == "privat_konto_unverschluesselt"
     assert not _bytes_on_disk_contain(env, NEW_BYTES[:64])
+
+
+def test_account_turning_private_is_encrypted_on_the_next_upload_4868(env):
+    """#4868: "not private" was cached for 60 s per process, so the first
+    upload after the switch to private could still be stored in plaintext."""
+    r = _post(env, ON_BEHALF_OPEN)
+    assert r.status_code == 200, r.text
+    assert not r.json().get("encrypted")
+    env.state.privat.add(OPEN_PERSON)  # the account turns private, within the TTL
+    r2 = _post(env, ON_BEHALF_OPEN)
+    assert r2.status_code == 200, r2.text
+    assert r2.json()["encrypted"] is True
+    assert env.asked.count(("email", OPEN_PERSON)) == 2

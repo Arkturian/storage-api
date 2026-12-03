@@ -12,8 +12,11 @@ Rules:
   * An answer that is missing, an error, a 404 (unknown or inactive) or an
     owner that cannot be resolved is "unknown": the upload is refused with
     503 ``privat_status_unbekannt``. Nothing is stored, never plaintext.
-  * Answers are cached for ``ttl`` seconds per owner; "unknown" is never
-    cached.
+  * Only "private" is cached, for ``ttl`` seconds per owner. "Not private" is
+    asked again before every upload (#4868): a cached "not private" would let
+    a process store plaintext for up to ``ttl`` seconds after the account
+    became private. A stale "private" only encrypts once too often, which is
+    safe. "Unknown" is never cached.
   * Whether to ask at all is a switch of the instance (``Schalter``). Off
     means: behave as before this package.
 """
@@ -71,7 +74,7 @@ class _Eintrag:
 
 
 class PrivatKonten:
-    """Answers "is this upload private?" with a short cache in front of the auth-api."""
+    """Answers "is this upload private?" in front of the auth-api; only "private" is cached (#4868)."""
 
     def __init__(self, abfrage: Abfrage, *, ttl: float = 60.0, uhr: Uhr = time.monotonic):
         self._abfrage = abfrage
@@ -83,11 +86,15 @@ class PrivatKonten:
         key = (art, wert.strip().lower() if art == "email" else wert.strip())
         now = self._uhr()
         hit = self._cache.get(key)
-        if hit is not None and hit.bis > now:
-            return hit.privat
-        privat = await self._abfrage(*key)  # raises PrivatStatusUnbekannt
-        self._cache[key] = _Eintrag(privat=bool(privat), bis=now + self._ttl)
-        return bool(privat)
+        if hit is not None and hit.privat and hit.bis > now:
+            return True
+        privat = bool(await self._abfrage(*key))  # raises PrivatStatusUnbekannt
+        if privat:
+            self._cache[key] = _Eintrag(privat=True, bis=now + self._ttl)
+        else:
+            # #4868: never remember "not private" -- the next upload asks again.
+            self._cache.pop(key, None)
+        return privat
 
     async def upload_privat(self, inhaber: Iterable[Inhaber]) -> bool:
         result = False

@@ -222,7 +222,7 @@ Ein einziger privater Inhaber macht den ganzen Upload privat.
 | `PUT /storage/files/{id}`, `POST /storage/objects/{id}/replace-image` auf ein unverschlüsseltes Objekt | 422 `privat_konto_unverschluesselt` |
 | Status nicht feststellbar (auth-api nicht erreichbar, Fehler, 404, Scope nicht auflösbar, keine Dienstidentität) | 503 `privat_status_unbekannt`, nichts wird gespeichert |
 
-Die Antworten der auth-api gelten 60 s je Konto. „Unbekannt“ wird nicht gemerkt. Ein Upload ohne Inhaber fragt nicht nach.
+Gemerkt wird nur die Antwort „privat“, 60 s je Konto und Prozess. „Nicht privat“ fragt die storage-api vor jedem Upload neu (#4868): Wird ein Konto privat, verschlüsselt schon der nächste Upload, in jedem Prozess. Ein gemerktes „privat“ verschlüsselt nach dem Umschalten auf offen höchstens 60 s zu oft; das ist die sichere Richtung. „Unbekannt“ wird nicht gemerkt. Ein Upload ohne Inhaber fragt nicht nach. Folge: Je Upload eines offenen Kontos mit Inhaber geht eine Abfrage an die auth-api (I3).
 
 Beim Stream hält die storage-api höchstens ein Segment (64 KiB) Klartext im Speicher. Ein Segment wird erst verschlüsselt, wenn das nächste Byte da ist; so trägt nur das wirklich letzte die Ende-Marke. Eine abgebrochene Übertragung ergibt deshalb nie eine gültige Datei. Die Prüfsumme `X-Content-SHA256` gilt weiter für den Klartext, die gespeicherte `checksum` ist die des Geheimtexts.
 
