@@ -348,7 +348,7 @@ Antwort 201 `{id, kopie_von, encrypted: false, created: true}`. Gibt es die Kopi
 
 **Prüfen:** `tests/test_upload_scope_owner_6924_i5.py`.
 
-**Rückweg:** Revert. Keine Daten, keine Migration.
+**Rückweg:** Revert. Keine Daten, keine Migration. Zuletzt geprobt am 04.12.2026 am Kern: zurück auf 606028a um 08:29:27Z (Health grün), wieder vor auf 87944d3 um 08:29:38Z (Health grün), die vier Worker aktiv. Das Skript schreibt den vollen Commit in `.deployed-rev`, sonst meldet `/health` `commit: null`.
 
 ## Freigabe-Host aus der Config-API (#4754)
 
