@@ -330,6 +330,26 @@ Antwort 201 `{id, kopie_von, encrypted: false, created: true}`. Gibt es die Kopi
 
 **Rückweg:** Revert. Neue Uploads sind dann wieder ungebunden. Schon geschriebene Grants bleiben und schaden nicht. Reihenfolge beim Ausrollen: zuerst storage-api (ohne den Kopf ändert sich nichts), dann das Gateway.
 
+## Nichts in fremde Listen legen (Projekt 49, 6924/I5)
+
+**Zweck:** Ein Dienstschlüssel soll beim Hochladen keine Datei in die Liste eines fremden Menschen oder an einen Beitrag legen können (Lückenliste 6931, I3). Lesen ist davon nicht berührt.
+
+**Regeln beim Upload** (`upload`, `upload-ticket`, `upload-chunk`, `fetch`):
+- **`cloud-user:<n>`** binden nur:
+  - der Mensch selbst (aktueller Principal = n, auch über `X-On-Behalf-Of`);
+  - ein Schlüssel mit `may_assert_origin` (Portal der cloud-api);
+  - ein Schlüssel mit `may_assert_scope` (Gateway);
+  - der Master.
+  Alle anderen bekommen 403 `scope_not_allowed`, bevor etwas gespeichert ist (`_check_person_scopes`).
+- **`content-post:`** und wie bisher **`chat:`/`aufgabe:`** beim Upload: 403 `scope_reserved`. Gebunden wird nur über den Bindungsschritt `/grants/share`.
+- **`/fetch` mit `owner_email`:** dasselbe Tor wie `/upload` (`_may_set_owner_email`), nicht mehr nur `trust_level=admin`.
+
+**Grenze:** `cloud-session:` (Agenten) binden weiter alle Schlüssel. Das Gateway, die cloud-api, YouTube und GoogleFoto brauchen es, und es ist kein Partnerweg.
+
+**Prüfen:** `tests/test_upload_scope_owner_6924_i5.py`.
+
+**Rückweg:** Revert. Keine Daten, keine Migration.
+
 ## Freigabe-Host aus der Config-API (#4754)
 
 **Zweck:** Die Basis der Freigabe-Adresse (`https://files.<portal_fqdn>`) kommt je Instanz aus der Config-API. Bisher lieferte sie nur die Variable.

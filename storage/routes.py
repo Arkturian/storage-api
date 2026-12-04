@@ -2282,7 +2282,7 @@ async def create_upload_ticket(
     """
     import secrets as _secrets
 
-    grant_scope = _mit_person(db, _check_upload_scope(grant_scope))  # #4969
+    grant_scope = _upload_scopes(request, db, current_user, grant_scope)  # #4969, 6924/I5
     asked_encrypted = encrypted
     if not encrypted and await _privat_pflicht(db, current_user, grant_scope):
         encrypted = True  # Projekt 39 N1: a private account's upload is stored encrypted
@@ -2737,7 +2737,7 @@ async def upload_chunk(
     what matters is that every index 0..total_chunks-1 has been seen exactly once.
     Returns {received, missing} while incomplete, and the storage object once done.
     """
-    grant_scope = _mit_person(db, _check_upload_scope(grant_scope))  # #4969
+    grant_scope = _upload_scopes(request, db, current_user, grant_scope)  # #4969, 6924/I5
     asked_encrypted = encrypted
     if (not encrypted and upload_id not in _UPLOAD_CHUNKS
             and await _privat_pflicht(db, current_user, grant_scope)):
@@ -3189,7 +3189,7 @@ async def upload_file(
     tenant_id: Optional[str] = Depends(get_tenant_id),
 ):
     await _check_ingest_upload(request, db)
-    grant_scope = _mit_person(db, _check_upload_scope(grant_scope))  # #4969
+    grant_scope = _upload_scopes(request, db, current_user, grant_scope)  # #4969, 6924/I5
     if not encrypted and await _privat_pflicht(db, current_user, grant_scope, owner_email):
         # Projekt 39 N1: a private account's upload is always stored encrypted,
         # whatever the caller asked for. Ways that cannot be encrypted are refused.
@@ -3703,7 +3703,7 @@ async def fetch_and_store_remote(
     api_key_header: str = Security(_APIKeyHeader(name="X-API-KEY", auto_error=True)),
     tenant_id: str = Depends(get_tenant_id),
 ):
-    _fetch_scope = _mit_person(db, _check_upload_scope(payload.grant_scope))  # #4969
+    _fetch_scope = _upload_scopes(request, db, current_user, payload.grant_scope)  # #4969, 6924/I5
     if await _privat_pflicht(db, current_user, _fetch_scope, payload.owner_email):
         # Projekt 39 N1: /fetch stores what a remote server sends, unencrypted.
         raise _privat_unverschluesselt("a remote fetch")
@@ -3715,7 +3715,9 @@ async def fetch_and_store_remote(
     target_owner_id = current_user.id
     if payload.owner_email:
         _reject_scope_for_foreign_owner(_fetch_scope, payload.owner_email, current_user)
-        if current_user.trust_level != "admin":
+        # 6924/I5: same gate as /upload (#1960). trust_level admin alone is
+        # every key acting as system@api.
+        if not _may_set_owner_email(current_user, api_key_header, db):
             raise HTTPException(status_code=403, detail="Only admin may set owner_email")
         owner = db.query(User).filter(User.email == payload.owner_email).first()
         if not owner:
@@ -8973,9 +8975,48 @@ def _check_upload_scope(scope: Optional[str]) -> Optional[str]:
     from storage import scope_rules
     if any(scope_rules.is_reserved(s) for s in scopes):
         raise HTTPException(status_code=403, detail={"error": "this scope kind is bound only through /grants/share", "code": "scope_reserved"})
+    # 6924/I5: a post gets a file only through the publish step (#3319), never
+    # as a side effect of an upload; no upload has ever bound one (03.12.).
+    if any(s.startswith("content-post:") for s in scopes):
+        raise HTTPException(status_code=403, detail={"error": "a post is bound only through /grants/share", "code": "scope_reserved"})
     if len(scopes) > _MAX_UPLOAD_SCOPES:
         raise HTTPException(status_code=422, detail={"error": f"at most {_MAX_UPLOAD_SCOPES} scopes", "code": "too_many_scopes"})
     return ",".join(scopes)
+
+
+def _check_person_scopes(request: Request, db: Session, current_user, scope: Optional[str]) -> None:
+    """6924/I5: binding a file into a person's scope (cloud-user:<n>) at upload.
+
+    Only the person themself (also through X-On-Behalf-Of), the portal of the
+    cloud-api (may_assert_origin), the gateway (may_assert_scope) or the
+    master key may do it. Any other key would drop files into a stranger's
+    list. Refused before anything is stored. Reading is not affected.
+    """
+    persons = [s for s in (scope or "").split(",") if s.startswith("cloud-user:")]
+    if not persons:
+        return
+    own = f"cloud-user:{getattr(current_user, 'id', None)}"
+    if all(s == own for s in persons):
+        return
+    key = (request.headers.get("X-API-KEY") or "").strip()
+    from storage.origin_tenant import _is_master
+    if key and _is_master(key):
+        return
+    from models import TenantAPIKey
+    row = (db.query(TenantAPIKey.may_assert_origin, TenantAPIKey.may_assert_scope)
+           .filter(TenantAPIKey.api_key == key, TenantAPIKey.is_active.is_(True)).first()) if key else None
+    if row is not None and (row[0] or row[1]):
+        return
+    raise HTTPException(status_code=403, detail={
+        "error": "this key may not bind a file to another person", "code": "scope_not_allowed"})
+
+
+def _upload_scopes(request: Request, db: Session, current_user, scope: Optional[str]) -> Optional[str]:
+    """grant_scope of an upload path: validated, checked for foreign persons
+    (6924/I5), plus the person behind the gateway (#4969)."""
+    checked = _check_upload_scope(scope)
+    _check_person_scopes(request, db, current_user, checked)
+    return _mit_person(db, checked)
 
 
 def _mit_person(db: Session, scope: Optional[str]) -> Optional[str]:

@@ -145,8 +145,12 @@ def test_without_key_is_401(env):
 def test_project_uploader_binds_only_its_own_scope(env):
     c, _, eng = env
     before = _objects(eng)
-    r = _put(c, grant_scope="content-post:1")
+    # content-post: is refused for every key since 6924/I5 (scope_reserved);
+    # a person's scope is what this profile itself must refuse.
+    r = _put(c, grant_scope="cloud-user:5")
     assert r.status_code == 403 and r.json()["detail"]["code"] == "ingest_upload_refused"
+    r = _put(c, grant_scope="content-post:1")
+    assert r.status_code == 403 and r.json()["detail"]["code"] == "scope_reserved"
     assert _objects(eng) == before
 
 
