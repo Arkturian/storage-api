@@ -435,3 +435,14 @@ Der Schatten, in dem Jev zwischen „privat“ und „personal“ vorschlug, lie
 Die alten Einträge `metadata_json.einstufung_schatten` an den 404 Objekten bleiben stehen. Sie enthalten nur Vorschlag, Quelle und Zahlen, keine Namen.
 
 **Rückweg:** Revert.
+
+## Abgeleitete Dateien im Cache: nie leer, nie halb (#5290)
+
+Varianten (`format`, `variant`, `width`, Trim), Videobilder, Audio-Umwandlungen, PDF-Vorschauen und optimierte GLBs liegen als abgeleitete Dateien unter `webview/<mandant>/` bzw. im GLB-Cache. Bis 06.12.2026 wurden sie direkt an ihren Platz geschrieben. Ein zweiter Abruf während des Schreibens sah die Datei schon und bekam 200 mit 0 Bytes. Safari behielt diese leere Antwort eine Stunde (`max-age=3600`), und das Portal zeigte eine Dateikarte statt des Bildes.
+
+- **Schreiben:** `storage/cache_files.atomic_target(path)` legt eine Temp-Datei im selben Ordner an, mit Präfix `.tmp-` und derselben Endung, weil ffmpeg und PyMuPDF das Format an der Endung erkennen. Nach dem Erzeugen kommt sie mit `os.replace` an ihren Platz. Bei einem Fehler wird sie entfernt. Ein leeres Ergebnis gilt als Fehler.
+- **Lesen:** `cache_files.ready(path)` zählt nur eine Datei mit Inhalt. Eine leere wird gelöscht und neu erzeugt.
+- Zwei gleichzeitige Abrufe erzeugen im schlimmsten Fall doppelt. Keiner sieht eine halbe Datei. Eine Sperre gibt es bewusst nicht.
+- **Bestand am 06.12.2026:** 69 leere Dateien unter `webview/` und `thumbnails/` am Kern, keine jünger als 01.11. Sie heilen beim nächsten Abruf.
+- **Prüfen:** `tests/test_cache_atomic_5290.py` (zweiter Abruf während des Erzeugens, leere Altdatei, Fehler ohne Rest).
+- **Rückweg:** Release zurück, keine Daten. Liegen gebliebene `.tmp-*` darf man löschen.

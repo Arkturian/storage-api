@@ -79,7 +79,6 @@ def _transcode_audio(src_path, spec, *, bitrate=None, sample_rate=None, channels
     if not acquired:
         raise RuntimeError("ffmpeg audio-transcode concurrency limit reached")
     try:
-        cache_path.parent.mkdir(parents=True, exist_ok=True)
         # -vn strips any video stream (so video sources demux to a pure audio file);
         # -threads 1 keeps a burst from saturating the box (same guard as frames).
         cmd = ["ffmpeg", "-nostdin", "-threads", "1", "-y", "-i", str(src_path), "-vn", "-c:a", codec]
@@ -89,12 +88,15 @@ def _transcode_audio(src_path, spec, *, bitrate=None, sample_rate=None, channels
             cmd += ["-ar", str(sample_rate)]
         if channels:
             cmd += ["-ac", str(channels)]
-        cmd.append(str(cache_path))
-        result = subprocess.run(cmd, capture_output=True, timeout=300)
-        if result.returncode != 0 or not cache_path.exists():
-            cache_path.unlink(missing_ok=True)
-            err = (result.stderr or b"")[-400:].decode("utf-8", "replace")
-            raise RuntimeError(f"ffmpeg audio transcode failed (rc={result.returncode}): {err}")
+        # #5290: encode beside the target and move it into place when done.
+        try:
+            with _cache.atomic_target(cache_path) as tmp:
+                result = subprocess.run(cmd + [str(tmp)], capture_output=True, timeout=300)
+                if result.returncode != 0:
+                    err = (result.stderr or b"")[-400:].decode("utf-8", "replace")
+                    raise RuntimeError(f"ffmpeg audio transcode failed (rc={result.returncode}): {err}")
+        except OSError as exc:
+            raise RuntimeError(f"ffmpeg audio transcode failed: {exc}")
         return True
     finally:
         _FFMPEG_FRAME_SEM.release()
@@ -576,8 +578,8 @@ def _render_pdf_page_to_image(pdf_path: Path, output_path: Path, width: Optional
             zoom_x = zoom_y = max(height / max(rect.height, 1), 0.5)
 
         pix = page.get_pixmap(matrix=fitz.Matrix(zoom_x, zoom_y), alpha=False)
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        pix.save(str(output_path))
+        with _cache.atomic_target(output_path) as tmp:  # #5290
+            pix.save(str(tmp))
 
 
 _PDF_PREVIEW_VARIANTS = {"thumbnail", "medium"}
@@ -613,13 +615,14 @@ def _ensure_pdf_preview(
     if refresh and preview_path.exists():
         preview_path.unlink(missing_ok=True)
 
-    if not preview_path.exists():
+    if not _cache.ready(preview_path):
         _render_pdf_page_to_image(pdf_path, preview_path, width, height)
 
     return preview_path
 
 from database import get_db
 from auth import get_current_user, get_current_user_optional, generate_api_key
+from storage import cache_files as _cache
 from models import StorageObject, StorageObjectResponse, StorageListResponse, User, AsyncTask
 from ai_analysis import analyze_content
 from config import settings
@@ -5382,7 +5385,7 @@ def get_media_variant(
 
         media_type_glb = "application/zip" if glb_output == "zip" else "model/gltf-binary"
 
-        if glb_cache_path.exists():
+        if _cache.ready(glb_cache_path):
             # Derivative is content-addressed server-side (checksum+pipeline+params)
             # but the URL itself is NOT immutable (source may be replaced), so a
             # moderate max-age + the existing ETag revalidation is the safe cache
@@ -5439,10 +5442,10 @@ def get_media_variant(
             raise HTTPException(status_code=resp.status_code, detail=f"3D-API: {detail}")
 
         try:
-            glb_cache_path.parent.mkdir(parents=True, exist_ok=True)
-            glb_cache_path.write_bytes(resp.content)
-        except Exception:
-            pass  # Best-effort cache write — still serve the response
+            with _cache.atomic_target(glb_cache_path) as tmp:
+                tmp.write_bytes(resp.content)
+        except OSError as exc:  # best-effort cache write — still serve the response
+            print(f"⚠️ glb cache write failed {glb_cache_path.name}: {exc}", flush=True)
 
         _media_extra_headers["Cache-Control"] = _media_cache_control("public, max-age=86400")
         return Response(content=resp.content, media_type=media_type_glb, headers=_media_extra_headers)
@@ -5488,7 +5491,7 @@ def get_media_variant(
                 bitrate=norm_bitrate, sample_rate=sample_rate, channels=channels,
             )
 
-            if cache_path.exists() and not refresh:
+            if not refresh and _cache.ready(cache_path):
                 return FileResponse(cache_path, media_type=mime_out, headers=_media_extra_headers)
             if refresh:
                 cache_path.unlink(missing_ok=True)
@@ -5530,7 +5533,7 @@ def get_media_variant(
             cache_path = generic_storage.webview_dir / (obj.tenant_id or "arkturian") / cache_name
 
             # Check if cached frame exists (skip ffmpeg if so)
-            if cache_path.exists() and not refresh:
+            if not refresh and _cache.ready(cache_path):
                 media_type_map = {"jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png", "webp": "image/webp"}
                 return FileResponse(cache_path, media_type=media_type_map.get(suffix, "image/jpeg"), headers=_media_extra_headers)
 
@@ -5553,37 +5556,34 @@ def get_media_variant(
                 duration = float(result.stdout.strip()) if result.returncode == 0 and result.stdout.strip() else 0
                 timestamp = max(duration / 2, 0)  # Middle of video
 
-                # Extract frame using ffmpeg - output directly to JPEG for speed
-                ffmpeg_cmd = [
-                    "ffmpeg", "-nostdin", "-threads", "1", "-y",
-                    "-ss", str(timestamp), "-i", str(src_path),
-                    "-an", "-vframes", "1", "-q:v", "2", str(cache_path)
-                ]
-                # Ensure cache directory exists
-                cache_path.parent.mkdir(parents=True, exist_ok=True)
-                frame_result = subprocess.run(ffmpeg_cmd, capture_output=True, timeout=60)
+                # Extract frame using ffmpeg - output directly to JPEG for speed.
+                # #5290: build beside the target, move into place when finished.
+                save_format = "JPEG" if suffix in ["jpg", "jpeg"] else suffix.upper()
+                with _cache.atomic_target(cache_path) as tmp:
+                    ffmpeg_cmd = [
+                        "ffmpeg", "-nostdin", "-threads", "1", "-y",
+                        "-ss", str(timestamp), "-i", str(src_path),
+                        "-an", "-vframes", "1", "-q:v", "2", str(tmp)
+                    ]
+                    frame_result = subprocess.run(ffmpeg_cmd, capture_output=True, timeout=60)
+                    if frame_result.returncode != 0 or not tmp.exists():
+                        raise RuntimeError(f"ffmpeg frame extraction failed (rc={frame_result.returncode})")
+                    with Image.open(tmp) as img:
+                        img.load()
+                        w, h = img.size
+                        if target_width and w > target_width:
+                            new_h = int(h * (target_width / w))
+                            if img.mode in ('P', 'PA'):
+                                img = img.convert('RGBA')
+                            img = img.resize((target_width, new_h), Image.Resampling.LANCZOS)
+                        # Save with requested format/quality
+                        if save_format == "JPEG" and img.mode in {"RGBA", "LA", "P"}:
+                            img = img.convert("RGB")
+                        save_kwargs = {"quality": q, "optimize": True} if save_format == "JPEG" else {"quality": q}
+                        img.save(tmp, format=save_format, **save_kwargs)
 
-                if frame_result.returncode == 0 and cache_path.exists():
-                    # Resize if needed
-                    img = Image.open(cache_path)
-                    w, h = img.size
-
-                    if target_width and w > target_width:
-                        new_h = int(h * (target_width / w))
-                        if img.mode in ('P', 'PA'):
-                            img = img.convert('RGBA')
-                        img = img.resize((target_width, new_h), Image.Resampling.LANCZOS)
-
-                    # Save with requested format/quality
-                    save_format = "JPEG" if suffix in ["jpg", "jpeg"] else suffix.upper()
-                    if save_format == "JPEG" and img.mode in {"RGBA", "LA", "P"}:
-                        img = img.convert("RGB")
-
-                    save_kwargs = {"quality": q, "optimize": True} if save_format == "JPEG" else {"quality": q}
-                    img.save(cache_path, format=save_format, **save_kwargs)
-
-                    media_type_map = {"JPEG": "image/jpeg", "PNG": "image/png", "WEBP": "image/webp"}
-                    return FileResponse(cache_path, media_type=media_type_map.get(save_format, "image/jpeg"), headers=_media_extra_headers)
+                media_type_map = {"JPEG": "image/jpeg", "PNG": "image/png", "WEBP": "image/webp"}
+                return FileResponse(cache_path, media_type=media_type_map.get(save_format, "image/jpeg"), headers=_media_extra_headers)
             except Exception as e:
                 print(f"⚠️ Failed to extract video frame for object {object_id}: {e}")
                 # Fall through to return original video
@@ -5652,8 +5652,8 @@ def get_media_variant(
                 headers=_media_extra_headers,
             )
 
-        # Serve from cache if available
-        if cache_path and cache_path.exists():
+        # Serve from cache if available (#5290: only a finished, non-empty file)
+        if cache_path and _cache.ready(cache_path):
             media_type_map = {"jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png", "webp": "image/webp"}
             return FileResponse(
                 cache_path,
@@ -5745,10 +5745,10 @@ def get_media_variant(
         # Cache the trimmed result for next time
         if cache_path:
             try:
-                cache_path.parent.mkdir(parents=True, exist_ok=True)
-                cache_path.write_bytes(content)
-            except Exception:
-                pass
+                with _cache.atomic_target(cache_path) as tmp:
+                    tmp.write_bytes(content)
+            except OSError as exc:  # the answer is built already; only the cache copy failed
+                print(f"⚠️ trim cache write failed {cache_path.name}: {exc}", flush=True)
 
         return Response(content=content, media_type=media_type, headers=_media_extra_headers)
 
@@ -5879,8 +5879,8 @@ def get_media_variant(
             cache_path=dest_path,
         )
 
-    # If derivative exists, serve it
-    if dest_path.exists():
+    # If derivative exists, serve it (#5290: only a finished, non-empty file)
+    if _cache.ready(dest_path):
         media_type = {
             "jpg": "image/jpeg",
             "jpeg": "image/jpeg",
@@ -5940,8 +5940,8 @@ def get_media_variant(
                 save_kwargs = {"quality": q, "optimize": True}
             elif target_format == "webp":
                 save_kwargs = {"quality": q, "method": 6}
-            dest_path.parent.mkdir(parents=True, exist_ok=True)
-            out.save(dest_path, format=("JPEG" if target_format in {"jpg", "jpeg"} else target_format.upper()), **save_kwargs)
+            with _cache.atomic_target(dest_path) as tmp:
+                out.save(tmp, format=("JPEG" if target_format in {"jpg", "jpeg"} else target_format.upper()), **save_kwargs)
     except HTTPException:
         raise
     except UnidentifiedImageError:
