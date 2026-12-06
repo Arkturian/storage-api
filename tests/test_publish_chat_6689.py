@@ -195,8 +195,16 @@ def test_received_file_is_not_own(env):
     assert CHANNEL not in _via(env, "received")
 
 
-def test_encrypted_file_is_refused(env):
-    r = _publish(env, "enc")
+def test_encrypted_file_of_an_agent_is_refused(env):
+    # #5269: only a person's own encrypted upload may go into a channel
+    # (tests/test_encrypted_chat_5269.py); an agent's stays refused.
+    s = env.S()
+    try:
+        s.add(MediaGrant(object_id=env.ids["enc"], scope=AGENT, granted_by_user_id=1, granted_via="upload"))
+        s.commit()
+    finally:
+        s.close()
+    r = _publish(env, "enc", src=AGENT)
     assert r.status_code == 403 and _code(r) == "encrypted_publish_not_allowed"
     assert CHANNEL not in _via(env, "enc")
 

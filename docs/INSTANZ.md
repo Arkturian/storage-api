@@ -81,8 +81,10 @@ Ein Dienst, der die Anmeldung eines Menschen oder Agenten geprüft hat, bindet d
 - Abgelehnt mit 403:
   - fehlende Ziel-Art (`publish_not_allowed`);
   - eine nur geteilte Datei (`not_own_file`);
-  - eine verschlüsselte Datei (`encrypted_publish_not_allowed`);
+  - eine verschlüsselte Datei (`encrypted_publish_not_allowed`), außer in einen Chat (siehe unten);
   - eine nicht gebundene Quelle oder unbekannte Mail (`not_granted`).
+
+**Verschlüsselte Dateien im Chat (#5269, Alex 06.12.2026):** Teilen im Kanal gibt die Datei für alle Mitglieder des Kanals frei. Der Bindungsschritt nimmt eine verschlüsselte Datei nur an, wenn das Ziel `chat:` ist, die Quelle ein Mensch (`cloud-user:`) und dessen Bindung `upload` (eigener Upload). Nach `content-post` oder `aufgabe`, von einem Agenten oder aus einer geteilten Bindung bleibt es 403 `encrypted_publish_not_allowed`. Signieren darf sie ein `chat-signer`-Schlüssel nur im `chat:`-Scope und nur, wenn die Bindung vom Bindungsschritt stammt (`share-ro:<quelle>`). Das leitet `_may_sign_encrypted` aus Profil und Bindung ab, eine Spalte am Schlüssel gibt es dafür nicht. Sonst gilt wie bei #3230: Link höchstens 300 s, keine Varianten (409 `encrypted_no_variants`), je Signatur eine Zeile in `storage_decrypt_log`. Beim Binden geht `encrypted_share` auf den Bus. Außerhalb des Kanals bleibt die Datei privat. Rückweg: Release zurück. Die Kanalbindungen bleiben stehen, signiert werden sie dann nicht mehr (`encrypted_sign_not_allowed`), lösen über `grants/drop`.
 
 **Reservierte Arten:** `chat:` gehört dem Profil `chat-signer`, `aufgabe:` dem Profil `project-uploader` (6725/I2). Ein project-uploader-Schlüssel ohne `aufgabe:*` (etwa der der story-api) erreicht `aufgabe:` trotzdem nicht. Jeder andere Schlüssel bekommt 403 `scope_reserved` bei sign, share, unshare, move, lookup, drop und bei `/storage/objects/{id}/grants`, auch ein Schlüssel ohne Eingrenzung. Beim Hochladen nimmt kein Weg einen reservierten `grant_scope` an.
 

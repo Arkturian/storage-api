@@ -8808,6 +8808,22 @@ def delete_media_grant(
     return {"object_id": obj.id, "scope": scope, "deleted": bool(n)}
 
 
+def _may_sign_encrypted(row, scope: str, granted_via: Optional[str]) -> bool:
+    """#3230: a key flagged may_sign_encrypted (cloud-api) signs encrypted
+    objects in any of its scopes. #5269: the chat-signer profile signs one
+    only in a chat: scope and only when its own publish step bound it there,
+    i.e. the owner shared it into that channel. Derived from the profile and
+    the binding, so no column can widen it to other scopes."""
+    from storage import route_profiles as _route_profiles
+    from storage import scope_rules as _scope_rules
+
+    if bool(getattr(row, "may_sign_encrypted", False)):
+        return True
+    return (getattr(row, "route_profile", None) == _route_profiles.CHAT_SIGNER
+            and _scope_rules.scope_kind(scope) == "chat"
+            and _scope_rules.is_publish_grant(row, scope, granted_via))
+
+
 @router.post("/sign")
 def sign_media_links(
     payload: SignRequest,
@@ -8907,7 +8923,7 @@ def sign_media_links(
         # #3230: only a key flagged may_sign_encrypted (cloud-api) mints links
         # for encrypted objects; the other signing keys of the tenant could
         # otherwise sign any agent's scope and read its encrypted files.
-        if getattr(o, "encrypted", False) and not bool(getattr(row, "may_sign_encrypted", False)):
+        if getattr(o, "encrypted", False) and not _may_sign_encrypted(row, scope, grant_via.get(oid)):
             items.append({"id": oid, "error": "encrypted_sign_not_allowed"}); continue
         # #3230: an encrypted object's link lives at most 5 minutes.
         _ttl = min(payload.ttl, 300) if getattr(o, "encrypted", False) else payload.ttl
@@ -9209,15 +9225,22 @@ def _share_grants(db: Session, obj, src: str, dsts: List[str], user_id, reshare:
     return new
 
 
-def _check_publish(db: Session, obj, src: str) -> None:
+def _check_publish(db: Session, obj, src: str, dst: str) -> None:
     """The publish step (#3319, generalised in 6689/I2) takes only the
-    source's own file, never one it merely received, and never an encrypted
-    one (the target's signing key could not serve it anyway)."""
-    from models import MediaGrant
+    source's own file, never one it merely received.
 
-    if getattr(obj, "encrypted", False):
-        raise HTTPException(status_code=403, detail={"error": "encrypted objects cannot be published", "code": "encrypted_publish_not_allowed"})
+    An encrypted file goes only to a chat channel, and only a person's own
+    upload (#5269, Alex 06.12.2026: sharing in a channel is the release for
+    its members). chat: is reserved for the chat-signer profile, which then
+    signs it there (_may_sign_encrypted). Everything else stays refused."""
+    from models import MediaGrant
+    from storage import scope_rules
+
     g = db.query(MediaGrant.granted_via).filter(MediaGrant.object_id == obj.id, MediaGrant.scope == src).first()
+    if getattr(obj, "encrypted", False) and not (
+            scope_rules.scope_kind(dst) == "chat" and src.startswith("cloud-user:")
+            and g is not None and g[0] == "upload"):
+        raise HTTPException(status_code=403, detail={"error": "encrypted objects go only to a chat, and only as a person's own upload", "code": "encrypted_publish_not_allowed"})
     if g is None:
         raise HTTPException(status_code=403, detail={"error": "from_scope is not bound to this object", "code": "not_granted"})
     if (g[0] or "").startswith((_SHARE_VIA, _SHARE_RO_VIA)):
@@ -9284,9 +9307,14 @@ def share_media_grants(
         raise HTTPException(status_code=404, detail={"error": "object not found", "code": "not_found"})
     reshare = payload.reshare
     if publish:
-        _check_publish(db, obj, src)
+        _check_publish(db, obj, src, dsts[0])
         reshare = False  # a post or a channel never passes the file on
     new = _share_grants(db, obj, src, [d for d in dsts if d != src], current_user.id, reshare)
+    if publish and new and getattr(obj, "encrypted", False):
+        from storage.encrypted_io import emit_event
+        for d in new:
+            emit_event("encrypted_share", {"object_id": obj.id, "owner_user_id": obj.owner_user_id,
+                                           "tenant_id": obj.tenant_id, "scope": d, "by_user_id": current_user.id})
     print(f"🔗 grants share key={row.label or row.tenant_id} object={obj.id} {src} -> {','.join(new) or '-'} reshare={reshare}{' publish' if publish else ''}", flush=True)
     out = {"object_id": obj.id, "from_scope": src, "shared": new,
            "already": [d for d in dsts if d not in new]}
