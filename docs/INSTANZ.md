@@ -446,3 +446,11 @@ Varianten (`format`, `variant`, `width`, Trim), Videobilder, Audio-Umwandlungen,
 - **Bestand am 06.12.2026:** 69 leere Dateien unter `webview/` und `thumbnails/` am Kern, keine jünger als 01.11. Sie heilen beim nächsten Abruf.
 - **Prüfen:** `tests/test_cache_atomic_5290.py` (zweiter Abruf während des Erzeugens, leere Altdatei, Fehler ohne Rest).
 - **Rückweg:** Release zurück, keine Daten. Liegen gebliebene `.tmp-*` darf man löschen.
+
+## Varianten vergrößern nie (#5429)
+
+Eine Größengrenze verkleinert nur: `variant=thumbnail` (320), `medium` und `large` bzw. ohne Angabe (1920), `display_for=figma-feed` (1024) und `width` oder `height` allein. Ein kleineres Bild kommt in seiner Originalgröße zurück, im gewünschten Format. Bis 07.12.2026 wurde es auf die Grenze hochgerechnet, etwa 120×40 auf 1920×640, und erschien im Portal aufgeblasen und unscharf. `width` **und** `height` zusammen sind eine ausdrückliche Zielbox und bleiben wie bisher.
+
+- **Cache:** Der Dateiname einer Variante trägt die Grenze, nicht die wirkliche Größe. Schon erzeugte, vergrößerte Varianten entfernt `scripts/purge_upscaled_variants.py --db … --upload-dir …` (ohne `--apply` wird nur gezählt). Gelöscht werden nur Varianten, deren lange Kante größer ist als die des Originals. Die Maße kommen aus der DB, sonst aus dem Kopf der Quelldatei. Der nächste Abruf baut die Variante neu.
+- **Prüfen:** `tests/test_no_upscale_5429.py`.
+- **Rückweg:** Release zurück. Der alte Stand vergrößert wieder, Daten gehen nicht verloren.

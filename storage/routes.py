@@ -5922,12 +5922,14 @@ def get_media_variant(
                 else:
                     target_w, target_h = width, height
             elif max_edge:
+                # #5429: a size limit only shrinks, never enlarges (as the trim path does).
+                edge = min(max_edge, max(w, h))
                 if w >= h:
-                    target_w = max_edge
-                    target_h = int(h * (max_edge / max(w, 1)))
+                    target_w = edge
+                    target_h = max(int(h * (edge / max(w, 1))), 1)
                 else:
-                    target_h = max_edge
-                    target_w = int(w * (max_edge / max(h, 1)))
+                    target_h = edge
+                    target_w = max(int(w * (edge / max(h, 1))), 1)
             else:
                 target_w, target_h = w, h
 
