@@ -453,4 +453,4 @@ Eine Größengrenze verkleinert nur: `variant=thumbnail` (320), `medium` und `la
 
 - **Cache:** Der Dateiname einer Variante trägt die Grenze, nicht die wirkliche Größe. Schon erzeugte, vergrößerte Varianten entfernt `scripts/purge_upscaled_variants.py --db … --upload-dir …` (ohne `--apply` wird nur gezählt). Gelöscht werden nur Varianten, deren lange Kante größer ist als die des Originals. Die Maße kommen aus der DB, sonst aus dem Kopf der Quelldatei. Der nächste Abruf baut die Variante neu.
 - **Prüfen:** `tests/test_no_upscale_5429.py`.
-- **Rückweg:** Release zurück. Der alte Stand vergrößert wieder, Daten gehen nicht verloren.
+- **Rückweg:** Release zurück. Der alte Stand vergrößert wieder, Daten gehen nicht verloren. Zuletzt geprobt: 07.12.2026 auf arkserver. Zurück auf c117430 um 19:55:20Z, Health grün um 19:55:25Z; wieder vor auf 49be2d8 um 19:55:30Z, Health grün um 19:55:34Z. Aufräumen am Kern 07.12. 19:56Z: 43.879 Varianten geprüft, 5.447 vergrößerte gelöscht, 28.875 in Ordnung, 4.200 ohne Objekt und 5.357 ohne lesbare Größe unberührt.
