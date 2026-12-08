@@ -8865,6 +8865,44 @@ def end_link_session(
     return {"sitzung_beendet": True, "neu": neu}
 
 
+def _logout_antwort(status: int, body: dict):
+    from fastapi.responses import JSONResponse
+    return JSONResponse(status_code=status, content=body, headers={"Cache-Control": "no-store"})
+
+
+@router.post("/backchannel_logout")
+def backchannel_logout(
+    logout_token: Optional[str] = Form(None),
+    db: Session = Depends(get_db),
+):
+    """Back-Channel Logout receiver (OIDC Back-Channel Logout 1.0, Projekt 52).
+
+    The auth-api posts a signed logout_token when a browser session ends; the
+    link session derived from its sid ends here, so every link bound to that
+    login answers 403 sitzung_beendet at once. No key: the token is the proof
+    (storage/logout_token.py). 400 per the standard for a bad token, 503 when
+    the issuer's keys cannot be read (the sender retries).
+    """
+    import logging
+    from storage import link_sitzung as _link_sitzung
+    from storage import logout_token as _logout_token
+
+    pruefer = _logout_token.pruefer()
+    if pruefer is None:
+        return _logout_antwort(501, {"error": "backchannel logout is not set up on this instance",
+                                     "code": "backchannel_nicht_eingerichtet"})
+    try:
+        sid = pruefer.sid(logout_token)
+    except _logout_token.LogoutTokenUngueltig as exc:
+        logging.getLogger("gunicorn.error").warning("backchannel_logout refused: %s", exc)
+        return _logout_antwort(400, {"error": "invalid_request", "error_description": str(exc)})
+    except _logout_token.AusstellerNichtErreichbar as exc:
+        logging.getLogger("gunicorn.error").warning("backchannel_logout: issuer keys unavailable: %s", exc)
+        return _logout_antwort(503, {"error": "temporarily_unavailable", "error_description": "issuer keys unavailable"})
+    neu = _link_sitzung.beenden(db, _logout_token.sitzung_aus_sid(sid), "backchannel:" + pruefer.issuer)
+    return _logout_antwort(200, {"sitzung_beendet": True, "neu": neu})
+
+
 @router.post("/sign")
 def sign_media_links(
     payload: SignRequest,
