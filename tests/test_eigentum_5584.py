@@ -20,7 +20,8 @@ import models  # noqa: E402
 from database import get_db  # noqa: E402
 from models import MediaGrant, StorageObject, TenantAPIKey, User  # noqa: E402
 
-ADMIN = {"X-API-KEY": "k-admin-5584"}
+MASTER = "k-master-5584"
+ADMIN = {"X-API-KEY": MASTER}
 LINK = "inno4def-uebernahme-5563"
 ROUTE = "/admin/storage/eigentum"
 
@@ -38,8 +39,12 @@ def _ziel_fake(calls):
             return True
         if email == "unbekannt@cerne.test":
             raise eigentum.ZielkontoUnbekannt(email)
-        if email == "kaputt@cerne.test":
+        if email in ("kaputt@cerne.test", "kaputtquelle@cerne.test"):
             raise eigentum.ZielkontoNichtPruefbar("auth-api http 502")
+        if email == "system@api":  # not a person of the auth-api
+            raise eigentum.ZielkontoUnbekannt(email)
+        if email == "privatquelle@cerne.test":
+            return True
         return False
 
     return pruefen
@@ -49,7 +54,10 @@ def _ziel_fake(calls):
 def env(tmp_path, monkeypatch):
     import admin.routes as admin_routes
 
-    monkeypatch.setenv("ADMIN_API_KEYS", "cloud-release:k-admin-5584")
+    from config import settings
+    monkeypatch.setattr(settings, "API_KEY", MASTER)
+    # Named admin keys serve bots (cascade delete); one is even called "master".
+    monkeypatch.setenv("ADMIN_API_KEYS", "swfme:k-bot-5584,master:k-falscher-master")
     calls = []
     monkeypatch.setattr(admin_routes, "_zielkonto", lambda: _ziel_fake(calls), raising=False)
 
@@ -74,14 +82,23 @@ def env(tmp_path, monkeypatch):
                         link_id="mit-verschluesselt", metadata_json=dict(meta), encrypted=True)
     plain2 = StorageObject(object_key="p2", tenant_id="cerne", owner_user_id=system.id, is_public=False,
                            link_id="mit-verschluesselt", metadata_json=dict(meta))
-    s.add_all(objs + [fremd, enc, plain2])
+    pq = User(email="privatquelle@cerne.test", display_name="pq", password_hash="", api_key="k-pq",
+              trust_level="user", device_ids=[])
+    kq = User(email="kaputtquelle@cerne.test", display_name="kq", password_hash="", api_key="k-kq",
+              trust_level="user", device_ids=[])
+    s.add_all([pq, kq]); s.commit()
+    von_privat = StorageObject(object_key="pq1", tenant_id="cerne", owner_user_id=pq.id, is_public=False,
+                               link_id="privat-quelle", metadata_json=dict(meta))
+    von_kaputt = StorageObject(object_key="kq1", tenant_id="cerne", owner_user_id=kq.id, is_public=False,
+                               link_id="kaputt-quelle", metadata_json=dict(meta))
+    s.add_all(objs + [fremd, enc, plain2, von_privat, von_kaputt])
     s.commit()
     for o in objs:
         s.add(MediaGrant(object_id=o.id, scope="cloud-session:Inno4def", granted_by_user_id=system.id,
                          granted_via="upload"))
     s.commit()
     ids = {"cerne": [o.id for o in objs], "fremd": fremd.id, "enc": enc.id, "plain2": plain2.id,
-           "system": system.id, "da": rene.id}
+           "system": system.id, "da": rene.id, "von_privat": von_privat.id}
     s.close()
 
     def _db():
@@ -142,9 +159,9 @@ def test_transfer_by_link_keeps_ids_grants_and_metadata(env):
         s.close()
     log = _log(env)
     assert [(x.object_id, x.alt_owner_id, x.alt_owner_email, x.neu_owner_email, x.durch, x.grund, x.tenant_id)
-            for x in log] == [(oid, env.ids["system"], "system@api", "rene@cerne.test", "cloud-release", "#5563",
+            for x in log] == [(oid, env.ids["system"], "system@api", "rene@cerne.test", "master", "#5563",
                                "cerne") for oid in env.ids["cerne"]]
-    assert env.calls == ["rene@cerne.test"]
+    assert env.calls == ["system@api", "rene@cerne.test"]
 
 
 def test_second_call_changes_nothing(env):
@@ -185,7 +202,9 @@ def test_dry_run_changes_nothing(env):
 
 
 @pytest.mark.parametrize("headers,expect", [({}, 401), ({"X-API-KEY": "k-tenant"}, 401),
-                                            ({"X-API-KEY": "falsch"}, 401)])
+                                            ({"X-API-KEY": "falsch"}, 401),
+                                            ({"X-API-KEY": "k-bot-5584"}, 403),
+                                            ({"X-API-KEY": "k-falscher-master"}, 403)])
 def test_only_the_instance_admin_key(env, headers, expect):
     before = _owners(env)
     r = _post(env, headers=headers, tenant="cerne", owner_email="rene@cerne.test", link_id=LINK)
@@ -290,3 +309,45 @@ def test_no_service_identity_is_not_checkable(monkeypatch):
     monkeypatch.setattr(service_identity, "shared", lambda: Ohne())
     with pytest.raises(eigentum.ZielkontoNichtPruefbar):
         asyncio.new_event_loop().run_until_complete(eigentum.zielkonto_ueber_auth_api()("a@x.test"))
+
+
+def test_objects_of_a_private_owner_never_move(env):
+    before = _owners(env)
+    r = _post(env, tenant="cerne", owner_email="rene@cerne.test", link_id="privat-quelle")
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "quelle_privat"
+    assert r.json()["detail"]["objekte"] == [env.ids["von_privat"]]
+    assert _owners(env) == before and _log(env) == []
+
+
+def test_previous_owner_not_checkable_stops_everything(env):
+    before = _owners(env)
+    r = _post(env, tenant="cerne", owner_email="rene@cerne.test", link_id="kaputt-quelle")
+    assert r.status_code == 503 and r.json()["detail"]["code"] == "quelle_nicht_pruefbar"
+    assert _owners(env) == before and _log(env) == []
+
+
+def test_failure_at_the_nth_object_changes_nothing(env, monkeypatch):
+    """Review M2: one transaction. A failure while logging the second object
+    leaves every owner, the log and the user table as they were."""
+    from storage import eigentum
+    echt = eigentum.StorageEigentumLog
+    n = {"i": 0}
+
+    def zweites_scheitert(**kw):
+        n["i"] += 1
+        if n["i"] == 2:
+            raise RuntimeError("disk full")
+        return echt(**kw)
+
+    monkeypatch.setattr(eigentum, "StorageEigentumLog", zweites_scheitert)
+    before = _owners(env)
+    s = env.S()
+    n_users = s.query(User).count()
+    s.close()
+    c = TestClient(main.app, raise_server_exceptions=False)
+    r = c.post(ROUTE, headers=ADMIN, json={"tenant": "cerne", "owner_email": "rene@cerne.test", "link_id": LINK})
+    assert r.status_code == 500 and n["i"] == 2
+    assert _owners(env) == before and _log(env) == []
+    s = env.S()
+    assert s.query(User).count() == n_users
+    s.close()

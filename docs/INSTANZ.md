@@ -481,7 +481,7 @@ Das Portal lädt private Dateien über signierte Links (cloud-api `media-urls` �
 
 Uploads mit dem Hauptschlüssel gehören `system@api`. Ein Mensch kann sie dann nicht löschen, auch wenn sie für ihn bestimmt sind (Anlass #5563, cerne). Die IDs sollen bleiben, neu hochladen und SQL sind ausgeschlossen.
 
-- **Route:** `POST /admin/storage/eigentum`, nur mit dem Admin-Schlüssel der Instanz (`require_admin_key`: Hauptschlüssel oder ein Name aus `ADMIN_API_KEYS`). Ohne Schlüssel, mit einem Mandanten- oder Dienstschlüssel kommt 401.
+- **Route:** `POST /admin/storage/eigentum`, nur mit dem **Hauptschlüssel der Instanz** (`require_master_key`, verglichen wird der Schlüssel selbst, nicht sein Name). Benannte Admin-Schlüssel aus `ADMIN_API_KEYS` gehören Bots (Cascade-Delete) und bekommen 403 `nur_hauptschluessel` (Zweitprüfung M1). Ohne Schlüssel, mit einem Mandanten- oder Dienstschlüssel kommt 401.
 - **Rumpf:** `{"tenant": …, "owner_email": …, "link_id": … | "ids": [...], "grund": …, "dry_run": false}`.
   - Genau eines von `link_id` und `ids`, höchstens 1000 Objekte, nur Objekte dieses Mandanten.
   - Bei `ids` gilt alles oder nichts: 404 `objekte_fehlen` mit der Liste.
@@ -491,11 +491,13 @@ Uploads mit dem Hauptschlüssel gehören `system@api`. Ein Mensch kann sie dann 
   - Nicht prüfbar (keine Identität, auth-api gestört): 503 `zielkonto_nicht_pruefbar`. Dann ändert sich nichts.
   - Fehlt der Storage-Benutzer, legt ihn derselbe Code an wie `POST /storage/principals/ensure` (`storage/principals.py`): `trust_level=user`, kein Passwort, eigener Schlüssel.
 - **Privat bleibt privat:**
-  - Verschlüsselte Objekte werden nie übertragen (422 `verschluesselt_nicht_uebertragbar`). So nimmt ein Admin einem privaten Konto nichts weg.
+  - Verschlüsselte Objekte werden nie übertragen (422 `verschluesselt_nicht_uebertragbar`).
+  - Objekte, deren bisheriger Eigentümer ein privates Konto ist, auch nicht (422 `quelle_privat`, Zweitprüfung H2). Ein bisheriger Eigentümer, den die auth-api nicht kennt (`system@api`, gelöschte Konten), kann nicht privat sein. Ist sie für einen bisherigen Eigentümer nicht erreichbar, kommt 503 `quelle_nicht_pruefbar`.
   - Ein privates Zielkonto bekommt keine unverschlüsselten Objekte (422 `privat_konto_unverschluesselt`).
   - `is_public`, `metadata_json` (`private_media`) und `media_grants` bleiben unverändert.
-- **Protokoll:** Tabelle `storage_eigentum_log`, eine Zeile je geändertes Objekt: Objekt, Mandant, alter und neuer Eigentümer (ID und Adresse), `durch` (Name des Admin-Schlüssels), `grund`, Zeitpunkt (UTC). Sie wird in derselben Transaktion geschrieben. Objekte, die schon dem Ziel gehören, zählen als `unveraendert` ohne Zeile.
+- **Protokoll:** Tabelle `storage_eigentum_log`, eine Zeile je geändertes Objekt: Objekt, Mandant, alter und neuer Eigentümer (ID und Adresse), `durch` (Name des Admin-Schlüssels), `grund`, Zeitpunkt (UTC). Sie wird in derselben Transaktion geschrieben. Scheitert ein Objekt, bleibt alles beim Alten, auch kein neuer Benutzer (Test für Zweitprüfung M2). Objekte, die schon dem Ziel gehören, zählen als `unveraendert` ohne Zeile.
 - **Code:** `storage/eigentum.py`, Route in `admin/routes.py`. Prüfen: `tests/test_eigentum_5584.py`.
+- **Grenze Alias:** Storage legt den Benutzer unter der übergebenen Adresse an. Eine Alias-Adresse der auth-api ergäbe einen zweiten Storage-Benutzer für denselben Menschen (Zweitprüfung H1). Nimm darum die Hauptadresse des Kontos.
 - **Grenze:** „Zielkonto gehört zum Mandanten“ heißt „aktiver Mensch in der auth-api dieser Instanz“. Auf einer Kundeninstanz ist das ihr Mandant. Am Kern trägt eine auth-api mehrere Mandanten, die Mitgliedschaft im einzelnen Mandanten prüft Storage dort nicht. Die auth-api hat dafür noch keine Dienstauskunft.
 - **Toter Code entfernt:** Der nie eingebundene `admin_router` in `storage/routes.py` ist weg, mit `transfer_owner_by_link`, `cleanup/*`, `collections*`, `users-with-collections`, `find-by-mac-job` und `trigger-processing`. Die gepflegten Fassungen von cleanup und collections liegen in `admin/routes.py`.
 - **Rückweg:** storage-api auf den Stand davor. Die Route fehlt dann. Die Tabelle ist additiv und bleibt stehen. Übertragene Objekte behalten ihren neuen Eigentümer. Zurück an einen Menschen geht es über dieselbe Route mit dem alten Eigentümer aus dem Protokoll (`ids` statt `link_id`). Zurück an `system@api` geht nicht, weil es kein Mensch der auth-api ist (422 `zielkonto_unbekannt`). Das Protokoll hält den alten Stand fest.

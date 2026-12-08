@@ -12,8 +12,9 @@ Rules:
   Unknown -> ZielkontoUnbekannt; not answerable -> ZielkontoNichtPruefbar,
   nothing changes.
 - Private stays private: encrypted objects are never moved (they belong to a
-  private account or were stored encrypted on purpose), and a private target
-  gets no plaintext objects.
+  private account or were stored encrypted on purpose), objects whose current
+  owner is a private account are never moved, and a private target gets no
+  plaintext objects.
 - A missing storage user is created the regular way (storage/principals.py).
 """
 from __future__ import annotations
@@ -119,6 +120,25 @@ def _auswahl(db: Session, tenant: str, link_id: Optional[str], ids: Optional[Lis
     return objs
 
 
+async def _quellen_pruefen(objs: List[StorageObject], alt_emails: Dict[int, str], ziel: str,
+                          konto: Zielkonto) -> None:
+    """Review H2: objects of a private account never leave it. A previous owner
+    the auth-api does not know (system@api, a removed account) cannot be
+    private; one it cannot answer for stops the transfer (503)."""
+    for adresse in sorted(set(alt_emails.values()) - {ziel}):
+        try:
+            privat = await konto(adresse)
+        except ZielkontoUnbekannt:
+            continue
+        except ZielkontoNichtPruefbar as exc:
+            raise EigentumFehler(503, "quelle_nicht_pruefbar",
+                                 f"a previous owner cannot be checked right now ({exc}); nothing changed")
+        if privat:
+            ids = [o.id for o in objs if alt_emails.get(o.owner_user_id) == adresse]
+            raise EigentumFehler(422, "quelle_privat",
+                                 "objects of a private account are never transferred; nothing changed", objekte=ids)
+
+
 async def uebertragen(db: Session, *, tenant: str, owner_email: str, durch: str, zielkonto: Zielkonto,
                       link_id: Optional[str] = None, ids: Optional[List[int]] = None,
                       grund: Optional[str] = None, dry_run: bool = False) -> Ergebnis:
@@ -135,6 +155,9 @@ async def uebertragen(db: Session, *, tenant: str, owner_email: str, durch: str,
     if verschluesselt:
         raise EigentumFehler(422, "verschluesselt_nicht_uebertragbar",
                              "encrypted objects are never transferred; nothing changed", objekte=verschluesselt)
+    alt_emails = {u.id: u.email for u in db.query(User.id, User.email).filter(
+        User.id.in_({o.owner_user_id for o in objs if o.owner_user_id is not None}))}
+    await _quellen_pruefen(objs, alt_emails, email, zielkonto)
     try:
         ziel_privat = await zielkonto(email)
     except ZielkontoUnbekannt:
@@ -150,8 +173,6 @@ async def uebertragen(db: Session, *, tenant: str, owner_email: str, durch: str,
     vorhanden = db.query(User).filter(User.email == email).first()
     erg = Ergebnis(owner_user_id=vorhanden.id if vorhanden else None, owner_email=email,
                    angelegt=vorhanden is None, dry_run=dry_run)
-    alt_emails = {u.id: u.email for u in db.query(User.id, User.email).filter(
-        User.id.in_({o.owner_user_id for o in objs if o.owner_user_id is not None}))}
 
     if dry_run:
         for o in objs:

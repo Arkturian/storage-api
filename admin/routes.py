@@ -29,6 +29,13 @@ def _admin_keys() -> dict:
             name, key = pair.split(":", 1)
             if key.strip():
                 keys[key.strip()] = name.strip()
+    master = _master_key()
+    if master:
+        keys.setdefault(master, "master")
+    return keys
+
+
+def _master_key() -> Optional[str]:
     # #1960: the admin master is the master key itself. AI_INTERNAL_API_KEY is
     # an outbound credential for api-ai/knowledge and opens nothing here.
     master = settings.API_KEY
@@ -36,10 +43,8 @@ def _admin_keys() -> dict:
     # opens no admin route (same switch as auth.is_privileged_admin).
     from storage.public_default import is_public_default
     if is_public_default(master) and os.getenv("STORAGE_DEFAULT_MASTER_UNPRIVILEGED", "0").strip() == "1":
-        master = None
-    if master:
-        keys.setdefault(master, "master")
-    return keys
+        return None
+    return master or None
 
 
 def require_admin_key(x_api_key: Optional[str] = Depends(_admin_api_key_header)) -> str:
@@ -47,6 +52,24 @@ def require_admin_key(x_api_key: Optional[str] = Depends(_admin_api_key_header))
     if not caller:
         raise HTTPException(status_code=401, detail="admin/service key required")
     return caller
+
+
+def require_master_key(x_api_key: Optional[str] = Depends(_admin_api_key_header)) -> str:
+    """Only the instance's master key itself (#5584, review M1).
+
+    Named keys from ADMIN_API_KEYS serve bots (cascade delete) and get 403;
+    the comparison is on the key, never on its name, so a named key called
+    "master" does not pass. Unknown keys get 401 like require_admin_key."""
+    import hmac
+
+    presented = (x_api_key or "").strip()
+    master = _master_key()
+    if master and presented and hmac.compare_digest(presented.encode(), master.encode()):
+        return "master"
+    if presented and presented in _admin_keys():
+        raise HTTPException(status_code=403, detail={"error": "only the instance's master key may transfer ownership",
+                                                     "code": "nur_hauptschluessel"})
+    raise HTTPException(status_code=401, detail="admin/service key required")
 
 class UserWithCollections(BaseModel):
     email: str
@@ -506,11 +529,11 @@ def _zielkonto():
 async def eigentum_uebertragen(
     payload: EigentumRequest,
     db: Session = Depends(get_db),
-    caller: str = Depends(require_admin_key),
+    caller: str = Depends(require_master_key),
 ):
     """Give existing objects a new owner, keeping IDs, bytes and grants (#5584).
 
-    Only the instance's admin key. Objects by link_id or by ID list (at most
+    Only the instance's master key (named admin keys of bots get 403). Objects by link_id or by ID list (at most
     1000, all of one tenant). The target must be an active person of this
     instance's auth-api; a missing storage user is created the regular way.
     Encrypted objects are never moved, and a private target gets no plaintext
