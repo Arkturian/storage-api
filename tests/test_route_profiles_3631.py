@@ -39,7 +39,7 @@ OWNER = "owner@example.org"
 
 EXPECTED = {
     P.PORTAL_SIGNER: {
-        ("POST", "/storage/sign"), ("POST", "/storage/grants/move"), ("POST", "/storage/grants/share"),
+        ("POST", "/storage/sign"), ("POST", "/storage/sign/sitzung-ende"), ("POST", "/storage/grants/move"), ("POST", "/storage/grants/share"),
         ("POST", "/storage/grants/unshare"), ("POST", "/storage/grants/lookup"),
         ("POST", "/storage/objects/1/share-link"), ("GET", "/storage/objects/1/share-links"),
         ("DELETE", "/storage/objects/1/share-links/1"),
@@ -58,7 +58,7 @@ EXPECTED = {
     P.YOUTUBE_UPLOADER: {("POST", "/storage/upload"), ("GET", "/storage/list")},
     P.CLOUD_NODE: {("POST", "/storage/upload"), ("GET", "/storage/objects/1"), ("DELETE", "/storage/objects/1"),
                    ("GET", "/storage/media/1")},
-    P.CHAT_SIGNER: {("POST", "/storage/sign"), ("POST", "/storage/grants/share"),
+    P.CHAT_SIGNER: {("POST", "/storage/sign"), ("POST", "/storage/sign/sitzung-ende"), ("POST", "/storage/grants/share"),
                     ("POST", "/storage/grants/unshare"), ("POST", "/storage/grants/drop")},
     P.KI_ABLAGE: {("POST", "/storage/upload")},
 }

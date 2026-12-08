@@ -323,6 +323,18 @@ class StorageDecryptLog(Base):
     range_max = Column(BigInteger, nullable=True)
 
 
+class LinkSitzungEnde(Base):
+    """A signer's session whose bound links no longer open (7038/I3).
+
+    Only the SHA-256 of the handle, kept as long as a link can live
+    (storage/link_sitzung.py)."""
+    __tablename__ = "link_sitzung_ende"
+
+    sitzung_hash = Column(String(64), primary_key=True)
+    beendet_am = Column(Float, nullable=False, index=True)
+    durch = Column(String, nullable=True)
+
+
 class AsyncTask(Base):
     __tablename__ = "async_tasks"
 

@@ -454,3 +454,14 @@ Eine Größengrenze verkleinert nur: `variant=thumbnail` (320), `medium` und `la
 - **Cache:** Der Dateiname einer Variante trägt die Grenze, nicht die wirkliche Größe. Schon erzeugte, vergrößerte Varianten entfernt `scripts/purge_upscaled_variants.py --db … --upload-dir …` (ohne `--apply` wird nur gezählt). Gelöscht werden nur Varianten, deren lange Kante größer ist als die des Originals. Die Maße kommen aus der DB, sonst aus dem Kopf der Quelldatei. Der nächste Abruf baut die Variante neu.
 - **Prüfen:** `tests/test_no_upscale_5429.py`.
 - **Rückweg:** Release zurück. Der alte Stand vergrößert wieder, Daten gehen nicht verloren. Zuletzt geprobt: 07.12.2026 auf arkserver. Zurück auf c117430 um 19:55:20Z, Health grün um 19:55:25Z; wieder vor auf 49be2d8 um 19:55:30Z, Health grün um 19:55:34Z. Aufräumen am Kern 07.12. 19:56Z: 43.879 Varianten geprüft, 5.447 vergrößerte gelöscht, 28.875 in Ordnung, 4.200 ohne Objekt und 5.357 ohne lesbare Größe unberührt.
+
+## Signierte Links an eine Sitzung binden (Projekt 52, 7038/I3)
+
+Das Portal lädt private Dateien über signierte Links (cloud-api `media-urls` → `POST /storage/sign`, bis 15 min). Die Signatur ist zustandslos. Nach dem Abmelden ging derselbe Link deshalb weiter, bis er ablief.
+
+- **Binden:** `POST /storage/sign` nimmt optional `sitzung` an: eine undurchsichtige Kennung des Signierers, 16–64 Zeichen `[A-Za-z0-9_-]`, sonst 422 `invalid_sitzung`. Der Link trägt dann `&s=<sitzung>`, und die HMAC deckt `id:exp:kid:s`. Weglassen oder Tauschen von `s` macht den Link ungültig (403 `invalid_signature`). Ohne `sitzung` bleibt alles wie bisher.
+- **Beenden:** `POST /storage/sign/sitzung-ende {"sitzung": …}` mit einem Schlüssel, der signieren darf (`sign_tenants`), ohne `X-On-Behalf-Of`. Der Aufruf ist idempotent (`neu` false beim zweiten Mal). Auch reine Signierschlüssel (`sign_only`) und die Profile `portal-signer` und `chat-signer` dürfen ihn rufen. Danach gibt jeder Link der Sitzung 403 `sitzung_beendet`, bei GET und HEAD, und `/storage/sign` verweigert die Kennung (403 `sitzung_beendet`).
+- **Speicher:** Tabelle `link_sitzung_ende`, nur SHA-256 der Kennung, Zeitpunkt und Signierer. Eine Zeile bleibt 960 s (längste Linklaufzeit plus Uhrtoleranz), danach räumt der nächste Aufruf sie weg. Eine Kennung muss je Anmeldung neu sein.
+- **Gegenseite:** Wirksam wird es erst, wenn die cloud-api `sitzung` mitschickt und beim Abmelden im Portal `sitzung-ende` ruft (CloudV2/Cloud, Projekt 52). Die Kennung darf beim Token-Refresh nicht wechseln.
+- **Prüfen:** `tests/test_link_sitzung_7038_i3.py`.
+- **Rückweg:** Erst muss die cloud-api aufhören, `sitzung` zu senden. Danach wird die storage-api zurückgesetzt. Der alte Stand prüft die HMAC ohne `s`, gebundene Links gäben dort 403. Die Tabelle ist additiv und bleibt stehen.

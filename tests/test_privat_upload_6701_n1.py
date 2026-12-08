@@ -353,7 +353,7 @@ NO_OBJECT_BYTES = {
     ("POST", "/objects/{object_id}/like"), ("PATCH", "/objects/{object_id}"),
     ("POST", "/objects/{object_id}/embed"), ("POST", "/analyze-async/{object_id}"),
     ("PUT", "/objects/{object_id}/embedding-text"), ("POST", "/objects/{object_id}/grants"),
-    ("POST", "/sign"), ("POST", "/grants/move"), ("POST", "/grants/share"), ("POST", "/grants/unshare"),
+    ("POST", "/sign"), ("POST", "/sign/sitzung-ende"), ("POST", "/grants/move"), ("POST", "/grants/share"), ("POST", "/grants/unshare"),
     ("POST", "/grants/lookup"), ("POST", "/grants/drop"),
     ("POST", "/objects/{object_id}/share-link"), ("POST", "/objects/{object_id}/abuse-review"),
     ("POST", "/tenants/keys"), ("POST", "/tenants"),

@@ -5048,6 +5048,7 @@ def get_media_variant(
     exp: Optional[int] = Query(None, description="Signed link (POST /storage/sign): expiry, unix seconds"),
     kid: Optional[str] = Query(None, description="Signed link: key id"),
     sig: Optional[str] = Query(None, description="Signed link: HMAC; opens this one object until exp, nothing else"),
+    s: Optional[str] = Query(None, description="Signed link bound to a signer's session (7038/I3); closed once the session ended"),
     if_none_match: Optional[str] = Header(None, alias="If-None-Match"),
     range_header: Optional[str] = Header(None, alias="Range"),
     request: Request = None,
@@ -5085,10 +5086,14 @@ def get_media_variant(
     # silent fall-back to the anonymous answer. Checked before the lookup,
     # so a wrong signature answers 403 whether the number exists or not.
     _signed = False
-    if exp is not None or kid or sig:
+    if exp is not None or kid or sig or s:
         from storage import signing as _signing
-        if not _signing.verify(object_id, exp, kid, sig):
+        if not _signing.verify(object_id, exp, kid, sig, sitzung=s):
             raise HTTPException(status_code=403, detail={"error": "invalid or expired signature", "code": "invalid_signature"})
+        if s:
+            from storage import link_sitzung as _link_sitzung
+            if _link_sitzung.beendet(db, s):
+                raise HTTPException(status_code=403, detail={"error": "the session of this link has ended", "code": "sitzung_beendet"})
         _signed = True
 
     # Public endpoint - allow access to any storage object by globally unique ID
@@ -8556,6 +8561,13 @@ class SignRequest(BaseModel):
     # the checked identity (agent: its tenant; person: tenants without guest
     # access). Only used with may_sign_intern; absent = no level reads.
     leser_mandanten: Optional[List[str]] = None
+    # 7038/I3: opaque session handle of the signer. Links then carry `s` and
+    # stop opening once POST /storage/sign/sitzung-ende ended the handle.
+    sitzung: Optional[str] = None
+
+
+class SitzungEndeRequest(BaseModel):
+    sitzung: str
 
 
 class GrantRequest(BaseModel):
@@ -8826,6 +8838,33 @@ def _may_sign_encrypted(row, scope: str, granted_via: Optional[str]) -> bool:
             and _scope_rules.is_publish_grant(row, scope, granted_via))
 
 
+@router.post("/sign/sitzung-ende")
+def end_link_session(
+    payload: SitzungEndeRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """End a signer's session: its bound links stop opening at once (7038/I3).
+
+    The portal's links live up to 15 minutes; this makes a logout immediate.
+    Allowed for exactly the keys that may sign (sign_tenants), as the service's
+    own act. Idempotent: `neu` is false when the session had ended before.
+    """
+    from storage import link_sitzung as _link_sitzung
+    from storage import signing as _signing
+
+    if request.headers.get("X-On-Behalf-Of"):
+        raise HTTPException(status_code=400, detail={"error": "ending a session is the service's own act; drop X-On-Behalf-Of", "code": "on_behalf_not_allowed"})
+    row = _presented_tenant_key(request, db)
+    if not row or not any(t.strip() for t in (row.sign_tenants or "").split(",")):
+        raise HTTPException(status_code=403, detail={"error": "only a signing key may end a link session", "code": "sign_not_allowed"})
+    if not _signing.valid_sitzung(payload.sitzung):
+        raise HTTPException(status_code=422, detail={"error": "sitzung: 16-64 characters A-Z a-z 0-9 _ -", "code": "invalid_sitzung"})
+    neu = _link_sitzung.beenden(db, payload.sitzung, row.label or row.tenant_id)
+    return {"sitzung_beendet": True, "neu": neu}
+
+
 @router.post("/sign")
 def sign_media_links(
     payload: SignRequest,
@@ -8866,6 +8905,14 @@ def sign_media_links(
         raise HTTPException(status_code=422, detail={"error": f"1..{_signing.MAX_IDS_PER_REQUEST} ids", "code": "invalid_ids"})
     if not _signing.is_configured():
         raise HTTPException(status_code=503, detail={"error": "signing not configured", "code": "sign_unconfigured"})
+    sitzung = payload.sitzung
+    if sitzung is not None:
+        from storage import link_sitzung as _link_sitzung
+        if not _signing.valid_sitzung(sitzung):
+            raise HTTPException(status_code=422, detail={"error": "sitzung: 16-64 characters A-Z a-z 0-9 _ -", "code": "invalid_sitzung"})
+        if _link_sitzung.beendet(db, sitzung):
+            # A late signing call must not reopen a session that just ended.
+            raise HTTPException(status_code=403, detail={"error": "this session has ended", "code": "sitzung_beendet"})
 
     ids = list(dict.fromkeys(int(i) for i in payload.ids))
     # #3329: a key flagged may_sign_intern (cloud-api, which checked that the
@@ -8934,11 +8981,11 @@ def sign_media_links(
             # #3329: personal/intern images are embedded over and over. Signing from the
             # start of the current minute gives the same URL for 60 s, so the
             # browser cache holds; the link still lives at least ttl-60 s.
-            s = _signing.sign(oid, _ttl, now=int(now) // 60 * 60)
+            s = _signing.sign(oid, _ttl, now=int(now) // 60 * 60, sitzung=sitzung)
             min_ttl = min(min_ttl, int(s["exp"]) - int(now))
         else:
-            s = _signing.sign(oid, _ttl, now=now)
-        _item = {"id": oid, "url": f"{url}?exp={s['exp']}&kid={s['kid']}&sig={s['sig']}", "signed": True}
+            s = _signing.sign(oid, _ttl, now=now, sitzung=sitzung)
+        _item = {"id": oid, "url": f"{url}?{_signing.link_query(s)}", "signed": True}
         if level_ok:
             _item["visibility_level"] = level
             _item["tenant"] = o.tenant_id  # cloud-api checks personal against it too

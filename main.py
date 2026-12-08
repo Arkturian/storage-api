@@ -195,6 +195,8 @@ def _apply_cors_for_head(headers: dict, request: Request) -> dict:
 # replace, delete — so "may sign" would quietly mean much more. One choke point
 # for all routes, because every route reads the key from the X-API-KEY header.
 _SIGN_ONLY_ROUTE = ("POST", "/storage/sign")
+# 7038/I3: a signing key also ends the sessions its links are bound to.
+_SIGN_ONLY_ROUTES = frozenset({_SIGN_ONLY_ROUTE, ("POST", "/storage/sign/sitzung-ende")})
 
 
 def _key_limits(api_key: str):
@@ -232,10 +234,10 @@ async def sign_only_keys(request: Request, call_next):
         # the client's Host header and must not decide an access rule.
         route = (request.method, request.scope["path"])
         sign_only, profile = limits
-        if sign_only and route != _SIGN_ONLY_ROUTE:
+        if sign_only and route not in _SIGN_ONLY_ROUTES:
             return JSONResponse(
                 status_code=403,
-                content={"detail": {"error": "this key may only call POST /storage/sign", "code": "sign_only_key"}},
+                content={"detail": {"error": "this key may only call POST /storage/sign and /storage/sign/sitzung-ende", "code": "sign_only_key"}},
             )
         if profile is not None and not route_allowed(profile, *route):
             return JSONResponse(
@@ -277,14 +279,25 @@ async def storage_media_head_headers(request: Request, call_next):
             # exists or not.
             _qp_sig = request.query_params
             _head_signed = False
-            if _qp_sig.get("exp") or _qp_sig.get("kid") or _qp_sig.get("sig"):
+            if _qp_sig.get("exp") or _qp_sig.get("kid") or _qp_sig.get("sig") or _qp_sig.get("s"):
                 from storage import signing as _signing
                 try:
                     _exp = int(_qp_sig.get("exp") or "")
                 except ValueError:
                     _exp = None
-                if not _signing.verify(object_id, _exp, _qp_sig.get("kid"), _qp_sig.get("sig")):
+                _s = _qp_sig.get("s") or None
+                if not _signing.verify(object_id, _exp, _qp_sig.get("kid"), _qp_sig.get("sig"), sitzung=_s):
                     return Response(status_code=403, headers=_apply_cors_for_head({}, request))
+                if _s:
+                    # 7038/I3: a link of an ended session, as on GET.
+                    from storage import link_sitzung as _link_sitzung
+                    _db_s = SessionLocal()
+                    try:
+                        _ended = _link_sitzung.beendet(_db_s, _s)
+                    finally:
+                        _db_s.close()
+                    if _ended:
+                        return Response(status_code=403, headers=_apply_cors_for_head({}, request))
                 _head_signed = True
             db = SessionLocal()
             try:

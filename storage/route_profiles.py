@@ -59,6 +59,7 @@ ON_BEHALF_REQUIRED = frozenset({PORTAL_DIENST})
 ROUTE_PROFILES = {
     PORTAL_SIGNER: (
         ("POST", "/storage/sign"),
+        ("POST", "/storage/sign/sitzung-ende"),  # 7038/I3
         ("POST", "/storage/grants/move"),
         ("POST", "/storage/grants/share"),
         ("POST", "/storage/grants/unshare"),
@@ -95,6 +96,7 @@ ROUTE_PROFILES = {
     ),
     CHAT_SIGNER: (
         ("POST", "/storage/sign"),
+        ("POST", "/storage/sign/sitzung-ende"),  # 7038/I3
         ("POST", "/storage/grants/share"),
         ("POST", "/storage/grants/unshare"),
         ("POST", "/storage/grants/drop"),

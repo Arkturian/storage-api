@@ -29,6 +29,8 @@ OFF = "k-sign-only-off-3627"
 WIDE = "k-wide-3627"
 SCOPE = "cloud-session:Goliath"
 ROUTE = ("POST", "/storage/sign")
+# 7038/I3: a signing key also ends the sessions its links are bound to.
+ROUTES = {ROUTE, ("POST", "/storage/sign/sitzung-ende")}
 
 
 def _route_entries():
@@ -143,7 +145,7 @@ def test_sign_only_key_is_refused_on_every_other_route(env):
     before = _snapshot(eng)
     refused, wrong = 0, []
     for method, path in _all_endpoints():
-        if (method, path) == ROUTE:
+        if (method, path) in ROUTES:
             continue
         r = c.request(method, path, headers={"X-API-KEY": SIGN_ONLY})
         ok = r.status_code == 403 and (method == "HEAD" or r.json()["detail"]["code"] == "sign_only_key")
