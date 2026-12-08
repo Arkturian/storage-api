@@ -225,6 +225,8 @@ BAD = {
     "expired": lambda: _token(exp=int(time.time()) - 600),
     "iat in future": lambda: _token(iat=int(time.time()) + 600),
     "no iat": lambda: _token(drop=("iat",)),
+    "no exp": lambda: _token(drop=("exp",)),
+    "exp not a number": lambda: _token(exp="morgen"),
     "garbage": lambda: "abc.def.ghi",
     "two parts": lambda: "abc.def",
     "too long": lambda: "a" * 9000,

@@ -12,8 +12,8 @@ Contract (AuthAPI 42a69ec9, 08.12.2026):
 - aud  = this receiver's client id (STORAGE_LOGOUT_CLIENT_ID, default
   `storage-api`, the same on every instance).
 - Header alg RS256 with kid; key from the discovery's jwks_uri.
-- Claims iss, aud, iat, exp, jti, sid, events with the back-channel event as
-  an object; never a nonce.
+- Claims iss, aud, iat, exp (required), jti, sid, events with the
+  back-channel event as an object; never a nonce.
 
 The link handle is `sha256_hex("agentos-dateilink:" + sid)`, the same rule as
 cloud-api (#5568) and content-api (#5576). The raw sid never enters a link.
@@ -183,7 +183,9 @@ class LogoutPruefer:
         if isinstance(iat, bool) or not isinstance(iat, (int, float)) or iat > jetzt + SKEW_S:
             raise LogoutTokenUngueltig("bad iat")
         exp = c.get("exp")
-        if exp is not None and (isinstance(exp, bool) or not isinstance(exp, (int, float)) or exp < jetzt - SKEW_S):
+        if isinstance(exp, bool) or not isinstance(exp, (int, float)):
+            raise LogoutTokenUngueltig("exp missing")  # required by Back-Channel Logout 1.0
+        if exp < jetzt - SKEW_S:
             raise LogoutTokenUngueltig("expired")
         if not isinstance(c.get("jti"), str) or not c["jti"]:
             raise LogoutTokenUngueltig("jti missing")
