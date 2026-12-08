@@ -335,6 +335,26 @@ class LinkSitzungEnde(Base):
     durch = Column(String, nullable=True)
 
 
+class StorageEigentumLog(Base):
+    """One ownership change of a storage object (#5584).
+
+    Written in the same transaction as the change by the admin transfer
+    (storage/eigentum.py): which object, old and new owner (id and address at
+    that moment), who (admin key name), why and when. Rows are never updated."""
+    __tablename__ = "storage_eigentum_log"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    object_id = Column(Integer, nullable=False, index=True)
+    tenant_id = Column(String, nullable=False)
+    alt_owner_id = Column(Integer, nullable=True)
+    alt_owner_email = Column(String, nullable=True)
+    neu_owner_id = Column(Integer, nullable=False)
+    neu_owner_email = Column(String, nullable=False)
+    durch = Column(String, nullable=False)
+    grund = Column(String, nullable=True)
+    am = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
 class AsyncTask(Base):
     __tablename__ = "async_tasks"
 

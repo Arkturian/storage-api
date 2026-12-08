@@ -735,7 +735,6 @@ def _grant_restriction_gate(request: Request) -> None:
 
 
 router = APIRouter(dependencies=[Depends(_grant_restriction_gate)])
-admin_router = APIRouter(prefix="/admin")
 
 
 class BulkDeleteRequest(BaseModel):
@@ -1883,258 +1882,6 @@ def delete_tenant_objects(
     return result
 
 
-# --- Admin Cleanup Models ---
-class CleanupByAgeRequest(BaseModel):
-    days: int
-
-class CleanupByUserRequest(BaseModel):
-    email: str
-
-class CleanupByCollectionRequest(BaseModel):
-    collection_id: str
-
-class CleanupResponse(BaseModel):
-    deleted_count: int
-    message: str
-
-class UserWithCollections(BaseModel):
-    email: str
-    display_name: str
-    collection_count: int
-
-class CollectionInfo(BaseModel):
-    id: str
-    name: Optional[str]
-    item_count: int
-    owner_email: Optional[str] = None
-
-class RenameCollectionRequest(BaseModel):
-    old_id: str
-    new_id: str
-    owner_email: Optional[str] = None
-
-class RenameCollectionResponse(BaseModel):
-    updated_count: int
-    message: str
-
-
-# --- Admin Cleanup Endpoints ---
-
-@admin_router.post("/cleanup/by-age", response_model=CleanupResponse)
-def admin_cleanup_by_age(
-    payload: CleanupByAgeRequest,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    """Deletes all storage objects older than a specified number of days."""
-    if not _is_privileged_admin(current_user, db):
-        raise HTTPException(status_code=403, detail="Forbidden: Admin access required.")
-    try:
-        result = admin_routes.cleanup_objects_older_than(db, payload.days)
-        return result
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"An unexpected error occurred: {e}")
-
-
-@admin_router.post("/cleanup/by-user", response_model=CleanupResponse)
-def admin_cleanup_by_user(
-    payload: CleanupByUserRequest,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    """Purges all storage objects owned by a specific user by their email."""
-    if not _is_privileged_admin(current_user, db):
-        raise HTTPException(status_code=403, detail="Forbidden: Admin access required.")
-    try:
-        result = admin_routes.purge_objects_by_user_email(db, payload.email)
-        return result
-    except ValueError as e:
-        raise HTTPException(status_code=404, detail=str(e)) # 404 for user not found
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"An unexpected error occurred: {e}")
-
-
-@admin_router.post("/cleanup/by-collection", response_model=CleanupResponse)
-def admin_cleanup_by_collection(
-    payload: CleanupByCollectionRequest,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    """Deletes all storage objects within a specific collection."""
-    if not _is_privileged_admin(current_user, db):
-        raise HTTPException(status_code=403, detail="Forbidden: Admin access required.")
-    try:
-        result = admin_routes.purge_objects_by_collection(db, payload.collection_id)
-        return result
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"An unexpected error occurred: {e}")
-
-@admin_router.get("/users-with-collections", response_model=List[UserWithCollections])
-def get_users_with_collections(
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
-):
-    """Get all users who have collections in storage"""
-    if not _is_privileged_admin(current_user, db):
-        raise HTTPException(status_code=403, detail="Admin access required")
-    
-    # Query users who have storage objects (with or without collection_id)
-    users_with_collections = db.query(
-        User.email,
-        User.display_name,
-        func.count(func.distinct(
-            func.coalesce(StorageObject.collection_id, 'null')
-        )).label('collection_count')
-    ).join(
-        StorageObject, User.id == StorageObject.owner_user_id
-    ).group_by(
-        User.id, User.email, User.display_name
-    ).having(
-        func.count(StorageObject.id) > 0
-    ).order_by(
-        User.email
-    ).all()
-    
-    return [
-        UserWithCollections(
-            email=user.email,
-            display_name=user.display_name,
-            collection_count=user.collection_count
-        )
-        for user in users_with_collections
-    ]
-
-@admin_router.get("/find-by-mac-job/{job_id}")
-def admin_find_storage_by_mac_job(
-    job_id: str,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-    tenant_id: str = Depends(get_tenant_id),
-):
-    """Find storage object by mac_job_id in metadata_json"""
-    if not _is_privileged_admin(current_user, db):
-        raise HTTPException(status_code=403, detail="Forbidden: Admin access required.")
-
-    try:
-        from sqlalchemy import text
-        storage_obj = db.query(StorageObject).filter(
-            text("JSON_EXTRACT(metadata_json, '$.mac_job_id') = :job_id")
-        ).filter(StorageObject.tenant_id == tenant_id).params(job_id=job_id).first()
-        
-        if not storage_obj:
-            raise HTTPException(status_code=404, detail=f"Storage object with mac_job_id {job_id} not found")
-            
-        return {"id": storage_obj.id, "original_filename": storage_obj.original_filename}
-        
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Database lookup failed: {str(e)}")
-
-@admin_router.get("/collections", response_model=List[CollectionInfo])
-def get_collections_for_user(
-    user_email: Optional[str] = Query(None),
-    public_only: bool = Query(False),
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
-):
-    """Get collections for a specific user or public collections"""
-    if not _is_privileged_admin(current_user, db):
-        raise HTTPException(status_code=403, detail="Admin access required")
-    
-    if public_only:
-        # Get collections with no owner (public)
-        collections_query = db.query(
-            StorageObject.collection_id,
-            func.count(StorageObject.id).label('item_count')
-        ).filter(
-            StorageObject.collection_id.isnot(None),
-            StorageObject.collection_id != "",
-            StorageObject.owner_user_id.is_(None)
-        ).group_by(
-            StorageObject.collection_id
-        )
-    elif user_email:
-        # Find the user
-        user = db.query(User).filter(User.email == user_email).first()
-        if not user:
-            raise HTTPException(status_code=404, detail="User not found")
-        
-        # Get collections for this user (including uncategorized files as 'null' collection)
-        collections_query = db.query(
-            func.coalesce(StorageObject.collection_id, 'null').label('collection_id'),
-            func.count(StorageObject.id).label('item_count')
-        ).filter(
-            StorageObject.owner_user_id == user.id
-        ).group_by(
-            func.coalesce(StorageObject.collection_id, 'null')
-        )
-    else:
-        raise HTTPException(status_code=400, detail="Either user_email or public_only must be specified")
-    
-    collections = collections_query.order_by(StorageObject.collection_id).all()
-    
-    return [
-        CollectionInfo(
-            id=collection.collection_id,
-            name="Uncategorized Files" if collection.collection_id == 'null' else collection.collection_id,
-            item_count=collection.item_count,
-            owner_email=user_email if not public_only else None
-        )
-        for collection in collections
-    ]
-
-@admin_router.post("/collections/rename", response_model=RenameCollectionResponse)
-def rename_collection(
-    payload: RenameCollectionRequest,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-    tenant_id: str = Depends(get_tenant_id),
-):
-    """Bulk rename a collection_id across all storage objects.
-    If owner_email is provided, only objects belonging to that user are updated.
-    """
-    if not _is_privileged_admin(current_user, db):
-        raise HTTPException(status_code=403, detail="Admin access required")
-
-    try:
-        if not payload.old_id or not payload.new_id:
-            raise HTTPException(status_code=400, detail="Both old_id and new_id are required")
-
-        # Resolve owner scope if provided
-        owner_id = None
-        if payload.owner_email:
-            user = db.query(User).filter(User.email == payload.owner_email).first()
-            if not user:
-                raise HTTPException(status_code=404, detail="Owner user not found")
-            owner_id = user.id
-
-        q = db.query(StorageObject).filter(
-            StorageObject.collection_id == payload.old_id,
-            StorageObject.tenant_id == tenant_id
-        )
-        if owner_id is not None:
-            q = q.filter(StorageObject.owner_user_id == owner_id)
-
-        updated_count = 0
-        # Perform bulk update
-        try:
-            updated_count = q.update({StorageObject.collection_id: payload.new_id}, synchronize_session=False)
-            db.commit()
-        except Exception as e:
-            db.rollback()
-            raise HTTPException(status_code=500, detail=f"Bulk update failed: {e}")
-
-        return RenameCollectionResponse(updated_count=updated_count, message="Collection renamed successfully")
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Unexpected error: {e}")
-
-
-
-
-
 
 def _hydrate_storage_urls(response_obj, storage_obj, request) -> None:
     """Fill computed file_url/thumbnail_url/webview_url on a response model the same
@@ -2221,42 +1968,25 @@ def ensure_principal(
             detail={"error": "principal provisioning requires a service key", "code": "not_a_service_key"},
         )
 
-    email = (payload.email or "").strip().lower()
-    if not email or "@" not in email or len(email) > 320:
+    from storage import principals as _principals
+
+    try:
+        email = _principals.kanonisch(payload.email)
+    except _principals.UngueltigeAdresse:
         raise HTTPException(
             status_code=422,
             detail={"error": "a canonical e-mail address is required", "code": "invalid_email"},
         )
-
-    existing = db.query(User).filter(User.email == email).first()
-    if existing:
-        logger_msg = f"principal ensure: {email} already present (id={existing.id})"
-        print(logger_msg, flush=True)
-        return {"id": existing.id, "email": existing.email, "created": False}
-
-    user = User(
-        email=email,
-        display_name=(payload.display_name or email.split("@")[0])[:255],
-        password_hash="",           # no local login — AuthAPI owns authentication
-        api_key=generate_api_key(),  # distinct per principal, never handed out here
-        trust_level="user",
-        device_ids=[],
-    )
-    db.add(user)
     try:
-        db.commit()
-        db.refresh(user)
-    except Exception:
-        # Concurrent first login for the same address: fall back to the row the
-        # other request created instead of failing the user's very first visit.
-        db.rollback()
-        user = db.query(User).filter(User.email == email).first()
-        if not user:
-            raise HTTPException(status_code=500, detail={"error": "could not create principal", "code": "create_failed"})
-        return {"id": user.id, "email": user.email, "created": False}
-
-    print(f"principal ensure: created {email} (id={user.id}) via service key {(api_key or '')[:6]}…", flush=True)
-    return {"id": user.id, "email": user.email, "created": True}
+        user, created = _principals.sicherstellen(db, email, payload.display_name)
+    except Exception as exc:
+        print(f"principal ensure: could not create {email}: {type(exc).__name__}", flush=True)
+        raise HTTPException(status_code=500, detail={"error": "could not create principal", "code": "create_failed"})
+    if created:
+        print(f"principal ensure: created {email} (id={user.id}) via service key {(api_key or '')[:6]}…", flush=True)
+    else:
+        print(f"principal ensure: {email} already present (id={user.id})", flush=True)
+    return {"id": user.id, "email": user.email, "created": created}
 
 
 @router.post("/upload-ticket")
@@ -4545,7 +4275,6 @@ QUARANTINE_DANGER_THRESHOLD = int(os.getenv("QUARANTINE_DANGER_THRESHOLD", "7"))
 # public assets (e.g. arkturian had ~7k images NULL before the redis-auth
 # fix). Operators can enable per-host once their backfill is complete.
 STRICT_PUBLIC_NULL_SAFETY = os.getenv("STRICT_PUBLIC_NULL_SAFETY", "false").lower() in ("1", "true", "yes")
-
 
 
 def content_disposition(kind: str, original_filename, object_id) -> str:
@@ -7703,58 +7432,6 @@ async def get_processing_status(
     return status
 
 
-class TransferOwnerByLinkRequest(BaseModel):
-    link_id: str
-    owner_email: str
-
-
-@admin_router.post("/transfer_owner_by_link")
-def transfer_owner_by_link(
-    payload: TransferOwnerByLinkRequest,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-    tenant_id: str = Depends(get_tenant_id),
-):
-    """
-    Admin-only: Transfer ownership of all storage objects that share the given link_id
-    to the user identified by owner_email. Creates the user if necessary.
-    """
-    if not _is_privileged_admin(current_user, db):
-        raise HTTPException(status_code=403, detail="Forbidden: Admin access required.")
-
-    if not payload.link_id:
-        raise HTTPException(status_code=400, detail="link_id is required")
-
-    # Resolve or create target owner
-    owner = db.query(User).filter(User.email == payload.owner_email).first()
-    if not owner:
-        owner = User(
-            email=payload.owner_email,
-            display_name=payload.owner_email.split("@")[0],
-            password_hash="",
-            api_key=generate_api_key(),
-            trust_level=settings.NEW_USER_TRUST_LEVEL,
-            device_ids=[],
-        )
-        db.add(owner)
-        db.commit()
-        db.refresh(owner)
-
-    # Bulk update
-    objs = db.query(StorageObject).filter(
-        StorageObject.link_id == payload.link_id,
-        StorageObject.tenant_id == tenant_id
-    ).all()
-    if not objs:
-        return {"updated": 0}
-
-    for obj in objs:
-        obj.owner_user_id = owner.id
-    db.commit()
-
-    return {"updated": len(objs), "owner_user_id": owner.id}
-
-
 @router.put("/files/{object_id}", response_model=StorageObjectResponse)
 async def replace_file(
     object_id: int,
@@ -7875,30 +7552,6 @@ async def replace_file(
     _hydrate_storage_urls(_resp, updated_obj, request)
     return _resp
 
-@admin_router.post("/trigger-processing/{object_id}")
-async def admin_trigger_processing(
-    object_id: int,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-    tenant_id: str = Depends(get_tenant_id),
-):
-    """Manually trigger processing for a storage object (admin-only)"""
-    if not _is_privileged_admin(current_user, db):
-        raise HTTPException(status_code=403, detail="Forbidden: Admin access required.")
-
-    storage_obj = db.query(StorageObject).filter(
-        StorageObject.id == object_id,
-        StorageObject.tenant_id == tenant_id
-    ).first()
-    if not storage_obj:
-        raise HTTPException(status_code=404, detail="Storage object not found")
-    
-    try:
-        from storage.service import enqueue_ai_safety_and_transcoding
-        await enqueue_ai_safety_and_transcoding(storage_obj, db)
-        return {"message": f"Processing triggered for storage object {object_id}"}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Processing failed: {str(e)}")
 
 # ============================================================================
 # ASYNC KNOWLEDGE GRAPH PIPELINE ENDPOINTS
@@ -8069,8 +7722,6 @@ async def list_tasks(
         "tasks": tasks,
         "count": len(tasks)
     }
-
-
 
 
 @router.get("/objects/{object_id}/embedding-text")
@@ -8279,7 +7930,6 @@ def get_public_object(
     response_obj = StorageObjectResponse.from_orm(obj)
     response_obj.share_url = build_share_url(obj.id, obj.original_filename, True)
     return _strip_owner_for_anonymous(response_obj)
-
 
 
 _DATA_URI_HARD_CAP = 10 * 1024 * 1024

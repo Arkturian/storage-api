@@ -358,7 +358,7 @@ NO_OBJECT_BYTES = {
     ("POST", "/objects/{object_id}/share-link"), ("POST", "/objects/{object_id}/abuse-review"),
     ("POST", "/tenants/keys"), ("POST", "/tenants"),
     ("POST", "/cleanup/by-collection"), ("POST", "/cleanup/by-user"), ("POST", "/cleanup/by-age"),
-    ("POST", "/storage/{asset_id}/tombstone"), ("POST", "/storage/{asset_id}/untombstone"),
+    ("POST", "/storage/{asset_id}/tombstone"), ("POST", "/storage/eigentum"), ("POST", "/storage/{asset_id}/untombstone"),
 }
 
 # 6701/I32: the one deliberate plaintext path. Only the owner herself in the

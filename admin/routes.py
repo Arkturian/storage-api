@@ -481,3 +481,51 @@ def blast_radius(
             except Exception as e:  # noqa: BLE001
                 radius["downstream"][name] = {"error": str(e)}
     return radius
+
+
+# ===========================================================================
+# Ownership transfer (#5584). Logic in storage/eigentum.py.
+# ===========================================================================
+
+class EigentumRequest(BaseModel):
+    tenant: str
+    owner_email: str
+    link_id: Optional[str] = None
+    ids: Optional[List[int]] = None
+    grund: Optional[str] = None
+    dry_run: bool = False
+
+
+def _zielkonto():
+    """The target-account check; tests replace this factory."""
+    from storage.eigentum import zielkonto_ueber_auth_api
+    return zielkonto_ueber_auth_api()
+
+
+@router.post("/storage/eigentum")
+async def eigentum_uebertragen(
+    payload: EigentumRequest,
+    db: Session = Depends(get_db),
+    caller: str = Depends(require_admin_key),
+):
+    """Give existing objects a new owner, keeping IDs, bytes and grants (#5584).
+
+    Only the instance's admin key. Objects by link_id or by ID list (at most
+    1000, all of one tenant). The target must be an active person of this
+    instance's auth-api; a missing storage user is created the regular way.
+    Encrypted objects are never moved, and a private target gets no plaintext
+    objects. Every change is logged in storage_eigentum_log. dry_run returns
+    the plan without changing anything.
+    """
+    from storage import eigentum
+
+    try:
+        erg = await eigentum.uebertragen(
+            db, tenant=payload.tenant, owner_email=payload.owner_email, durch=caller,
+            zielkonto=_zielkonto(), link_id=payload.link_id, ids=payload.ids,
+            grund=payload.grund, dry_run=payload.dry_run)
+    except eigentum.EigentumFehler as exc:
+        raise HTTPException(status_code=exc.status, detail={"error": exc.text, "code": exc.code, **exc.daten})
+    print(f"eigentum: {len(erg.uebertragen)} objects of tenant {payload.tenant} -> user {erg.owner_user_id} "
+          f"by {caller}{' (dry run)' if erg.dry_run else ''}", flush=True)
+    return erg.als_dict()

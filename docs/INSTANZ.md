@@ -476,3 +476,26 @@ Das Portal lädt private Dateien über signierte Links (cloud-api `media-urls` �
   Back-Channel Logout allein zurücknehmen: Die storage-api geht auf 5c98c8f zurück. Vorher trägt die auth-api den Empfänger `storage-api` aus, sonst bekommt sie 404 und wiederholt. Die Sperre über `sitzung-ende` der cloud-api wirkt weiter.
   Zuletzt geprobt am 08.12.2026 auf arkserver: zurück auf 49be2d8 um 13:38:25Z, Health grün um 13:38:31Z; wieder vor auf 5c98c8f um 13:38:37Z, Health grün um 13:38:45Z.
 - **Live am Kern (08.12.2026, 13:39Z, Probeobjekt 139570, Signierschlüssel rowid 14 `portal-signer`, intern und über `api-storage.arkturian.com`):** gebundener Link 200 mit dem hochgeladenen Inhalt; nach `sitzung-ende` derselbe Link 403 `sitzung_beendet` (GET und HEAD); Link einer zweiten Sitzung und Link ohne Sitzung weiter 200; erneutes Signieren der beendeten Kennung 403; getauschtes `s` 403 `invalid_signature`; `sitzung-ende` ohne Schlüssel 401.
+
+## Eigentum von Objekten übertragen (#5584)
+
+Uploads mit dem Hauptschlüssel gehören `system@api`. Ein Mensch kann sie dann nicht löschen, auch wenn sie für ihn bestimmt sind (Anlass #5563, cerne). Die IDs sollen bleiben, neu hochladen und SQL sind ausgeschlossen.
+
+- **Route:** `POST /admin/storage/eigentum`, nur mit dem Admin-Schlüssel der Instanz (`require_admin_key`: Hauptschlüssel oder ein Name aus `ADMIN_API_KEYS`). Ohne Schlüssel, mit einem Mandanten- oder Dienstschlüssel kommt 401.
+- **Rumpf:** `{"tenant": …, "owner_email": …, "link_id": … | "ids": [...], "grund": …, "dry_run": false}`.
+  - Genau eines von `link_id` und `ids`, höchstens 1000 Objekte, nur Objekte dieses Mandanten.
+  - Bei `ids` gilt alles oder nichts: 404 `objekte_fehlen` mit der Liste.
+  - `dry_run` liefert den Plan und ändert nichts, legt auch keinen Benutzer an.
+- **Zielkonto:** Die auth-api dieser Instanz muss die Adresse als aktiven Menschen kennen. Die Abfrage `GET /api/v1/auth/users/privat?email=` läuft mit der Dienstidentität der storage-api (`STORAGE_API_SERVICE_*`, Recht `users:read-privat`).
+  - Unbekannt oder inaktiv: 422 `zielkonto_unbekannt`.
+  - Nicht prüfbar (keine Identität, auth-api gestört): 503 `zielkonto_nicht_pruefbar`. Dann ändert sich nichts.
+  - Fehlt der Storage-Benutzer, legt ihn derselbe Code an wie `POST /storage/principals/ensure` (`storage/principals.py`): `trust_level=user`, kein Passwort, eigener Schlüssel.
+- **Privat bleibt privat:**
+  - Verschlüsselte Objekte werden nie übertragen (422 `verschluesselt_nicht_uebertragbar`). So nimmt ein Admin einem privaten Konto nichts weg.
+  - Ein privates Zielkonto bekommt keine unverschlüsselten Objekte (422 `privat_konto_unverschluesselt`).
+  - `is_public`, `metadata_json` (`private_media`) und `media_grants` bleiben unverändert.
+- **Protokoll:** Tabelle `storage_eigentum_log`, eine Zeile je geändertes Objekt: Objekt, Mandant, alter und neuer Eigentümer (ID und Adresse), `durch` (Name des Admin-Schlüssels), `grund`, Zeitpunkt (UTC). Sie wird in derselben Transaktion geschrieben. Objekte, die schon dem Ziel gehören, zählen als `unveraendert` ohne Zeile.
+- **Code:** `storage/eigentum.py`, Route in `admin/routes.py`. Prüfen: `tests/test_eigentum_5584.py`.
+- **Grenze:** „Zielkonto gehört zum Mandanten“ heißt „aktiver Mensch in der auth-api dieser Instanz“. Auf einer Kundeninstanz ist das ihr Mandant. Am Kern trägt eine auth-api mehrere Mandanten, die Mitgliedschaft im einzelnen Mandanten prüft Storage dort nicht. Die auth-api hat dafür noch keine Dienstauskunft.
+- **Toter Code entfernt:** Der nie eingebundene `admin_router` in `storage/routes.py` ist weg, mit `transfer_owner_by_link`, `cleanup/*`, `collections*`, `users-with-collections`, `find-by-mac-job` und `trigger-processing`. Die gepflegten Fassungen von cleanup und collections liegen in `admin/routes.py`.
+- **Rückweg:** storage-api auf den Stand davor. Die Route fehlt dann. Die Tabelle ist additiv und bleibt stehen. Übertragene Objekte behalten ihren neuen Eigentümer. Zurück an einen Menschen geht es über dieselbe Route mit dem alten Eigentümer aus dem Protokoll (`ids` statt `link_id`). Zurück an `system@api` geht nicht, weil es kein Mensch der auth-api ist (422 `zielkonto_unbekannt`). Das Protokoll hält den alten Stand fest.
