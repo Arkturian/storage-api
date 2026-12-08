@@ -41,7 +41,7 @@ def _ziel_fake(calls):
             raise eigentum.ZielkontoUnbekannt(email)
         if email in ("kaputt@cerne.test", "kaputtquelle@cerne.test"):
             raise eigentum.ZielkontoNichtPruefbar("auth-api http 502")
-        if email == "system@api":  # not a person of the auth-api
+        if email in ("system@api", "deaktiviert@cerne.test"):  # auth-api: 404
             raise eigentum.ZielkontoUnbekannt(email)
         if email == "privatquelle@cerne.test":
             return True
@@ -86,19 +86,24 @@ def env(tmp_path, monkeypatch):
               trust_level="user", device_ids=[])
     kq = User(email="kaputtquelle@cerne.test", display_name="kq", password_hash="", api_key="k-kq",
               trust_level="user", device_ids=[])
-    s.add_all([pq, kq]); s.commit()
+    weg = User(email="deaktiviert@cerne.test", display_name="w", password_hash="", api_key="k-weg",
+               trust_level="user", device_ids=[])
+    s.add_all([pq, kq, weg]); s.commit()
     von_privat = StorageObject(object_key="pq1", tenant_id="cerne", owner_user_id=pq.id, is_public=False,
                                link_id="privat-quelle", metadata_json=dict(meta))
     von_kaputt = StorageObject(object_key="kq1", tenant_id="cerne", owner_user_id=kq.id, is_public=False,
                                link_id="kaputt-quelle", metadata_json=dict(meta))
-    s.add_all(objs + [fremd, enc, plain2, von_privat, von_kaputt])
+    von_weg = StorageObject(object_key="w1", tenant_id="cerne", owner_user_id=weg.id, is_public=False,
+                            link_id="weg-quelle", metadata_json=dict(meta))
+    s.add_all(objs + [fremd, enc, plain2, von_privat, von_kaputt, von_weg])
     s.commit()
     for o in objs:
         s.add(MediaGrant(object_id=o.id, scope="cloud-session:Inno4def", granted_by_user_id=system.id,
                          granted_via="upload"))
     s.commit()
     ids = {"cerne": [o.id for o in objs], "fremd": fremd.id, "enc": enc.id, "plain2": plain2.id,
-           "system": system.id, "da": rene.id, "von_privat": von_privat.id}
+           "system": system.id, "da": rene.id, "von_privat": von_privat.id,
+           "von_weg": von_weg.id}
     s.close()
 
     def _db():
@@ -161,7 +166,8 @@ def test_transfer_by_link_keeps_ids_grants_and_metadata(env):
     assert [(x.object_id, x.alt_owner_id, x.alt_owner_email, x.neu_owner_email, x.durch, x.grund, x.tenant_id)
             for x in log] == [(oid, env.ids["system"], "system@api", "rene@cerne.test", "master", "#5563",
                                "cerne") for oid in env.ids["cerne"]]
-    assert env.calls == ["system@api", "rene@cerne.test"]
+    # system@api is storage's own machine account: never asked.
+    assert env.calls == ["rene@cerne.test"]
 
 
 def test_second_call_changes_nothing(env):
@@ -351,3 +357,21 @@ def test_failure_at_the_nth_object_changes_nothing(env, monkeypatch):
     s = env.S()
     assert s.query(User).count() == n_users
     s.close()
+
+
+def test_unknown_or_inactive_previous_owner_stops_everything(env):
+    """Review H1 of dce8ea8: the auth-api answers 404 also for an inactive
+    (perhaps private) account. Only storage's own machine accounts may be
+    unknown there."""
+    before = _owners(env)
+    r = _post(env, tenant="cerne", owner_email="rene@cerne.test", link_id="weg-quelle")
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "quelle_unbekannt"
+    assert r.json()["detail"]["objekte"] == [env.ids["von_weg"]]
+    assert _owners(env) == before and _log(env) == []
+
+
+def test_machine_accounts_are_storage_own():
+    from storage.principals import ist_maschinenkonto
+    assert ist_maschinenkonto("system@api") and ist_maschinenkonto("cerne@api")
+    assert ist_maschinenkonto("project-uploader.arkturian@api")
+    assert not ist_maschinenkonto("rene@cerne.test") and not ist_maschinenkonto(None)

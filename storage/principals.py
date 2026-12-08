@@ -60,3 +60,10 @@ def sicherstellen(db: Session, email: str, display_name: Optional[str] = None,
             raise
         return user, False
     return user, True
+
+
+def ist_maschinenkonto(email: Optional[str]) -> bool:
+    """Accounts storage-api makes for keys, never people: system@api for the
+    master key and <tenant>@api / <profile>.<tenant>@api for tenant and profile
+    keys (auth.py). The auth-api does not know them; they are never private."""
+    return (email or "").strip().lower().endswith("@api")

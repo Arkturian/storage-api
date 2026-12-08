@@ -122,14 +122,23 @@ def _auswahl(db: Session, tenant: str, link_id: Optional[str], ids: Optional[Lis
 
 async def _quellen_pruefen(objs: List[StorageObject], alt_emails: Dict[int, str], ziel: str,
                           konto: Zielkonto) -> None:
-    """Review H2: objects of a private account never leave it. A previous owner
-    the auth-api does not know (system@api, a removed account) cannot be
-    private; one it cannot answer for stops the transfer (503)."""
+    """Review H2: objects of a private account never leave it.
+
+    Machine accounts of storage itself (system@api, <tenant>@api) are not
+    people and are not asked. Every other previous owner must be known to the
+    auth-api: it answers 404 also for an inactive account and never says "not
+    private" then (review H1 of dce8ea8), so unknown stops the transfer (422).
+    Not answerable stops it too (503)."""
     for adresse in sorted(set(alt_emails.values()) - {ziel}):
+        if principals.ist_maschinenkonto(adresse):
+            continue
         try:
             privat = await konto(adresse)
         except ZielkontoUnbekannt:
-            continue
+            ids = [o.id for o in objs if alt_emails.get(o.owner_user_id) == adresse]
+            raise EigentumFehler(422, "quelle_unbekannt",
+                                 "a previous owner is unknown or inactive at the auth-api, so a private account "
+                                 "cannot be ruled out; nothing changed", objekte=ids)
         except ZielkontoNichtPruefbar as exc:
             raise EigentumFehler(503, "quelle_nicht_pruefbar",
                                  f"a previous owner cannot be checked right now ({exc}); nothing changed")
