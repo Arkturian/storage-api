@@ -66,6 +66,8 @@ SUPPORTED = {
                                                  publish_kinds=frozenset({"aufgabe"})),
     route_profiles.YOUTUBE_UPLOADER: ProfileRule(scope_required=False, scopes_allowed=False),
     route_profiles.INGEST: ProfileRule(scope_required=False, scopes_allowed=False),
+    # #5661: the nightly customer walk (Projekt 54/I2), own files only.
+    route_profiles.RUNDGANG: ProfileRule(scope_required=False, scopes_allowed=False),
     # 6689/I2: content-api publishes chat attachments and is their only signer.
     # 6701/I21: api-ai stores encrypted results for a person; no scopes to sign.
     route_profiles.KI_ABLAGE: ProfileRule(scope_required=False, scopes_allowed=False, is_service=True),

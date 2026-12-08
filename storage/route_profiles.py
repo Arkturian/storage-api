@@ -38,6 +38,11 @@ Who holds which profile (read from the callers' code, 21.11.2026):
                  private_media makes: ensure the principal, store privately, read,
                  list, delete. No sign, no grants, no klartext-kopie (I32 stays
                  with the core), nothing public, nothing as its own account.
+  rundgang       the nightly customer walk without AI on the core runners
+                 (Projekt 54/I2, Cloud-Operator, #5661): stores private files
+                 without expiry as its own machine account (week-sheet entries,
+                 and on failure a screenshot bound to one agent), lists and reads
+                 back only those. No sign, no delete, no grants, nothing public.
 """
 import re
 from typing import Callable, Iterable, Mapping, Optional
@@ -53,6 +58,7 @@ CLOUD_NODE = "cloud-node"
 CHAT_SIGNER = "chat-signer"
 KI_ABLAGE = "ki-ablage"
 PORTAL_DIENST = "portal-dienst"
+RUNDGANG = "rundgang"
 # Profiles whose every call must act for a person (main.py, before any handler).
 ON_BEHALF_REQUIRED = frozenset({PORTAL_DIENST})
 
@@ -117,6 +123,11 @@ ROUTE_PROFILES = {
         ("GET", "/storage/list"),
         ("DELETE", r"/storage/[0-9]+"),
     ),
+    RUNDGANG: (
+        ("POST", "/storage/upload"),
+        ("GET", "/storage/list"),
+        ("GET", r"/storage/media/[0-9]+"),
+    ),
 }
 
 _COMPILED = {
@@ -144,6 +155,9 @@ _CLOUD_NODE_SCOPE_PREFIXES = ("cloud-session:", "cloud-session-x:")
 # ki-ablage: an encrypted result for a person, optionally bound to her agent.
 _KI_ABLAGE_FIELDS = _INGEST_FIELDS | {"encrypted", "ai_mode"}
 _KI_ABLAGE_SCOPE_PREFIXES = ("cloud-session:", "cloud-session-x:")
+# rundgang: a private file without expiry, at most one agent may open it.
+_RUNDGANG_FIELDS = _INGEST_FIELDS | {"ai_mode", "analyze"}
+_RUNDGANG_SCOPE_RE = re.compile(r"cloud-session:[^\s,:]{1,80}")
 
 
 def route_allowed(profile: str, method: str, path: str) -> bool:
@@ -230,6 +244,25 @@ def ki_ablage_upload_problem(form, headers: Mapping[str, str]) -> Optional[str]:
         return "encrypted must be true"
     if form.get("ai_mode", "none") != "none":
         return "ai_mode must be none"
+    return None
+
+
+def rundgang_upload_problem(form, headers: Mapping[str, str]) -> Optional[str]:
+    """Why this rundgang upload is refused, or None. Runs before anything is stored.
+
+    No ttl_hours field: what the walk stores stays until someone deletes it."""
+    problem = _private_upload_problem(
+        form, headers, lambda scope: bool(_RUNDGANG_SCOPE_RE.fullmatch(scope)),
+        "grant_scope must be one agent scope cloud-session:<Agent>", fields=_RUNDGANG_FIELDS)
+    if problem:
+        return problem
+    scopes = form.get("grant_scope")
+    if scopes is not None and len([p for p in str(scopes).split(",") if p.strip()]) > 1:
+        return "grant_scope must be one agent scope cloud-session:<Agent>"
+    if form.get("ai_mode", "none") != "none":
+        return "ai_mode must be none"
+    if form.get("analyze", "false") != "false":
+        return "analyze must be false"
     return None
 
 

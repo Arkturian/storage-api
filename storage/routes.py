@@ -2851,9 +2851,12 @@ async def _check_ingest_upload(request: Request, db: Session) -> None:
     row = _presented_tenant_key(request, db)
     if row is None or row.route_profile not in (route_profiles.INGEST, route_profiles.PROJECT_UPLOADER,
                                                 route_profiles.YOUTUBE_UPLOADER, route_profiles.CLOUD_NODE,
-                                                route_profiles.KI_ABLAGE, route_profiles.PORTAL_DIENST):
+                                                route_profiles.KI_ABLAGE, route_profiles.PORTAL_DIENST,
+                                                route_profiles.RUNDGANG):
         return
-    if row.route_profile == route_profiles.PORTAL_DIENST:
+    if row.route_profile == route_profiles.RUNDGANG:
+        problem = route_profiles.rundgang_upload_problem(await request.form(), request.headers)
+    elif row.route_profile == route_profiles.PORTAL_DIENST:
         problem = route_profiles.portal_dienst_upload_problem(await request.form(), request.headers)
     elif row.route_profile == route_profiles.KI_ABLAGE:
         problem = route_profiles.ki_ablage_upload_problem(await request.form(), request.headers)
