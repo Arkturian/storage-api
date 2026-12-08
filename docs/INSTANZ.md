@@ -504,3 +504,35 @@ Uploads mit dem Hauptschlüssel gehören `system@api`. Ein Mensch kann sie dann 
 - **Toter Code entfernt:** Der nie eingebundene `admin_router` in `storage/routes.py` ist weg, mit `transfer_owner_by_link`, `cleanup/*`, `collections*`, `users-with-collections`, `find-by-mac-job` und `trigger-processing`. Die gepflegten Fassungen von cleanup und collections liegen in `admin/routes.py`.
 - **Live am Kern:** 3e39b32 seit 08.12.2026 16:41:09Z. Ohne Schlüssel kommt intern 401, von außen sperrt nginx `/admin` (403).
 - **Rückweg:** storage-api auf den Stand davor. Die Route fehlt dann. Geprobt ist der Rückweg mit dem Probe-Paar vom 08.12.2026 (13:38Z, Abschnitt oben), das alle Änderungen dieses Tages deckt. Die Tabelle ist additiv und bleibt stehen. Übertragene Objekte behalten ihren neuen Eigentümer. Zurück an einen Menschen geht es über dieselbe Route mit dem alten Eigentümer aus dem Protokoll (`ids` statt `link_id`). Zurück an `system@api` geht nicht, weil es kein Mensch der auth-api ist (422 `zielkonto_unbekannt`). Das Protokoll hält den alten Stand fest.
+
+## Instanz oneal (aiserver): von Hand gehoben (#4516)
+
+oneal läuft nicht über den Kundenlauf, sondern als eigener Dienst unter `/var/www/storage-api` auf aiserver. Unit `storage-api` (uvicorn :8001, User gsgbot) und `celery-worker`, SQLite `/var/lib/storage-api/storage.db`. Ausgerollt wird von Hand per SSH, nie über `deploy-aiserver` in `deploy.yml`: Dessen `git clean -fd` und `reset --hard` würden die lokale `requirements.txt` verwerfen.
+
+- **Stand:** 3e39b32, seit 08.12.2026 19:08:54Z, vorher 38dc938. Go von Alex über #4516.
+- **Lokal abweichend:**
+  - `requirements.txt` hat die Zeile für mac-transcoding als lokalen Pfad.
+  - `.env` setzt `STORAGE_REFERENCE_ROOTS` und `STORAGE_REFERENCE_TENANT_ROOTS` (gsg unter `/mnt/bilder`).
+  - `DEFAULT_TENANT_ID` ist nicht gesetzt; der Start warnt deshalb, das Verhalten ist gewollt unverändert.
+- **`cryptography` muss im venv liegen.** Seit der Verschlüsselung (#3230) importiert main `storage.encryption`, und `requirements.txt` nennt `cryptography` nicht. Am Kern kommt es über google-auth mit, auf aiserver nicht (google-auth 2.45). Dort von Hand installiert: `cryptography==49.0.0`, wie am Kern. Ohne das Paket startet der Dienst nicht (`ModuleNotFoundError`). Vor jedem Neustart deshalb zuerst `venv/bin/python -c "import main"` prüfen.
+- **Mandantenschlüssel:**
+  - Aktiv sind nur rowid 4 (gsg, fp a7724022705f, rein serverseitig) und der Master.
+  - rowid 1–3 und der alte gsg-Wert bleiben mit `is_active=0` stehen (Cloud-Security).
+  - `tenant_config.json` ist aus beiden Arbeitsbäumen entfernt; sie liegt nur in der Sicherung (0600).
+  - `TENANT_LEGACY_IMPORT` und `TENANT_LEGACY_SNAPSHOT` sind nicht gesetzt.
+- **Eigene Adressen:** `STORAGE_OUTBOUND_DENY_IPS` ist nicht gesetzt. Die Vorgabe in `storage/safe_fetch.py` enthält 62.225.187.68 und .66 schon. Ein gesetzter Wert würde die Vorgabe ersetzen, nicht ergänzen.
+- **Prüfen** (Skripte im Bot-Home von Storage unter `oneal-4516/`; Schlüssel nur über Kopf-Dateien):
+  - `probe.sh`: Health, öffentlich 8739 und Referenz 35537 anonym 200; privat 6615 anonym 403/404, mit gsg-Schlüssel 200; gsg auf `/tenants/keys` 403 (vorher 200); Master 200.
+  - `altwerte.sh`: die vier Altwerte aus dem nginx-Riegel direkt an :8001; `kg/stats` 401, 6615 403.
+  - `upload-probe.sh`: Hochladen, Lesen und Löschen eines eigenen privaten Probeobjekts.
+- **Rückweg:**
+  - Ausführen: `rueckweg.sh` aus dem Bot-Home, also `checkout --detach <SHA>`, `.deployed-rev` setzen, beide Units neu starten, Health prüfen.
+  - Sicherung: `/var/backups/storage-api-4516-20261208T190635Z/` (root 700). Darin Code samt venv als tar, `storage.db` (per `.backup`), die alten lokalen Dateien und `HEAD`.
+  - Daten bleiben erhalten: Die neuen Tabellen und Spalten von main stören 38dc938 nicht, gemessen beim Rückweg.
+  - Zuletzt geprobt am 08.12.2026:
+    - zurück auf 38dc938: Neustart 19:09:50.02Z, Health 200 um 19:09:52.31Z;
+    - wieder vor auf 3e39b32: Neustart 19:09:52.55Z, Health 200 um 19:09:57.40Z;
+    - Medien 8739 und Referenz 35537 beide Male 200.
+- **Grenzen:**
+  - Der nginx-Riegel `zz-3597-aiserver-riegel.conf` darf laut seinem Kommentar weg, seit aiserver auf #2911+ läuft. Das entscheidet Cloud-Operator.
+  - Die Back-Channel-Abmeldung und die Eigentum-Route sind auf oneal nicht eingerichtet (501 bzw. 503).
