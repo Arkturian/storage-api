@@ -69,6 +69,7 @@ Zuletzt geprobt: 29.11.2026 auf arkserver (Release und Rückweg siehe #4359).
 ### Grenzen
 
 - Nur die vier Profile oben.
+- `--tenant` muss als Zeile in `tenants` stehen, sonst `refused code=tenant_unknown`. Der Befehl legt nie selbst einen Mandanten an, damit ein Tippfehler keinen Geistermandanten erzeugt. **Seit #5553 legt der Start der storage-api den Mandanten der Instanz (`DEFAULT_TENANT_ID`) an**, neben `arkturian` und `oneal`, ohne `is_system` und ohne Schlüssel. Eine vorhandene Zeile bleibt, wie sie ist; eine inaktive wird wieder aktiv. Anlass: Auf ele lagen alle Objekte und Schlüssel unter `ele`, aber die Zeile fehlte, weil die Schlüssel nicht über `upsert_tenant_key` angelegt waren. Nach dem nächsten Start mit diesem Stand geht der Kundenlauf dort ohne Handarbeit. Rückweg: Revert; die Zeile in `tenants` bleibt und stört den alten Stand nicht. Grenze: Ein ungültiger `DEFAULT_TENANT_ID` lässt den Bootstrap wie bisher mit „Tenant bootstrap failed“ im Log scheitern.
 - Der Befehl braucht Zugriff auf die Datenbank der storage-api und Schreibrecht auf die Zieldatei. Er läuft also auf dem Rechner der storage-api. Liegt der Dienst auf einem anderen Rechner, wird die Datei dorthin übertragen, ohne dass der Wert in eine Nachricht kommt.
 
 ## Bindungsschritt und reservierte Scope-Arten (6689/I2)

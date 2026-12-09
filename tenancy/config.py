@@ -265,6 +265,12 @@ def bootstrap_tenant_registry() -> None:
         # Seed default tenants only; never create or re-activate keys (#2911).
         for tenant_id in _DEFAULT_TENANTS:
             _ensure_tenant(session, tenant_id, is_system=True)
+        # #5553: the instance's own tenant. Objects and keys of a customer
+        # instance carry DEFAULT_TENANT_ID, but nothing created its row in
+        # `tenants` unless a key went through upsert_tenant_key. service_keys
+        # then refused it with tenant_unknown (ele, 09.12.2026).
+        if DEFAULT_TENANT_ID not in _DEFAULT_TENANTS:
+            _ensure_tenant(session, DEFAULT_TENANT_ID)
 
         # Import from legacy JSON only when explicitly enabled.
         if _LEGACY_IMPORT_ENABLED:
