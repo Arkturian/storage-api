@@ -716,7 +716,13 @@ def _grant_restriction_gate(request: Request) -> None:
         oid = int(raw)
     except (TypeError, ValueError):
         return
-    if request.query_params.get("sig"):
+    # 7128/I4 (G9): a signature lifts this gate only where a route checks it
+    # itself, i.e. GET/HEAD of the media route. Before, any ?sig=x let a
+    # narrowed caller past the gate on every object route, DELETE and PATCH
+    # included, and the route then saw the gateway account as the owner.
+    if (request.query_params.get("sig")
+            and (request.method or "").upper() in _tenant_wall.READ_METHODS
+            and request.scope.get("endpoint") in _SIGNED_MEDIA_ENDPOINTS):
         return  # verified by the media route itself
     # Own short-lived session, never Depends(get_db): a router-wide dependency
     # would hold a pooled session for the whole of every media stream (#2315).
@@ -726,7 +732,9 @@ def _grant_restriction_gate(request: Request) -> None:
         obj = db.query(StorageObject).filter(StorageObject.id == oid).first()
         # #4087: the tenant read opens reads only; a change still needs the grant.
         reading = (request.method or "").upper() in _tenant_wall.READ_METHODS
-        ok = (obj is not None and _grant_restrict.allowed(obj, db, tenant=reading)
+        # 7128/I4: a share (share:/share-ro:) opens reads only; changes need a
+        # binding from the upload or a move.
+        ok = (obj is not None and _grant_restrict.allowed(obj, db, tenant=reading, shares=reading)
               and _tenant_wall.may_touch(obj, db, request.method))  # #4007
     finally:
         db.close()
@@ -2459,7 +2467,7 @@ async def upload_chunk(
     visibility_level: Optional[str] = Query(None),
     ai_mode: str = Query("none"),
     ttl_hours: Optional[int] = Query(None),
-    grant_scope: Optional[str] = Query(None, description="Bind the finished object to this scope (media_grants); taken from the final chunk"),
+    grant_scope: Optional[str] = Query(None, description="Bind the finished object to this scope (media_grants); the same on every chunk (409 scope_changed otherwise)"),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
     tenant_id: str = Depends(get_tenant_id),
@@ -2502,6 +2510,7 @@ async def upload_chunk(
         "ai_mode": ai_mode,
         "ttl_hours": ttl_hours,
         "encrypted": bool(encrypted),
+        "grant_scope": grant_scope,
         "total_chunks": total_chunks,
         "parts": {},
         "expires_at": time.time() + _CHUNK_SESSION_TTL,
@@ -2509,6 +2518,12 @@ async def upload_chunk(
     # A session belongs to whoever started it — nobody else may add to it.
     if sess["owner_user_id"] != current_user.id:
         raise HTTPException(status_code=403, detail={"error": "upload_id belongs to another user", "code": "not_your_upload"})
+    # 7128/I4: the first chunk decided on encryption for its scope (Projekt 39
+    # N1), the last one used to decide the binding. A later chunk with another
+    # scope would bind plaintext to a private account; the scope is fixed.
+    if sess.get("grant_scope") != grant_scope:
+        raise HTTPException(status_code=409, detail={"error": "grant_scope differs from the first chunk of this upload",
+                                                     "code": "scope_changed"})
 
     sess["parts"][index] = body
     missing = [i for i in range(total_chunks) if i not in sess["parts"]]
@@ -8918,8 +8933,9 @@ def move_media_grants(
 _SHARE_MAX_TARGETS = 19  # 20 scopes per object at upload; one is the sharer's own
 
 
-_SHARE_VIA = "share:"        # granted_via of a share; the sender's scope follows
-_SHARE_RO_VIA = "share-ro:"  # same, but the recipient may not pass it on
+# granted_via of a share; the sender's scope follows. share-ro: is the same,
+# but the recipient may not pass it on. One source with the gate (7128/I4).
+_SHARE_VIA, _SHARE_RO_VIA = _grant_restrict.SHARE_PREFIXES
 
 
 def _shared_by(via: Optional[str]) -> Optional[str]:
@@ -9233,3 +9249,8 @@ def drop_media_grants(
     db.commit()
     print(f"🔗 grants drop key={row.label or row.tenant_id} tenant={payload.tenant} scope={scope} dropped={n}", flush=True)
     return {"scope": scope, "dropped": n}
+
+
+# 7128/I4 (G9): the only routes that verify a signature themselves; the gate
+# above lets a request with ?sig= past only on these (GET/HEAD).
+_SIGNED_MEDIA_ENDPOINTS = frozenset({get_media_variant, head_media_variant})

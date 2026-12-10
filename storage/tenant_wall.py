@@ -91,12 +91,41 @@ def listable(obj, db) -> bool:
     return _granted(obj, db)
 
 
+def _key_tenant(db) -> Optional[str]:
+    """Tenant of the key presenting this narrowed request (the gateway's)."""
+    key = grant_restrict._api_key.get()
+    if not key or db is None:
+        return None
+    try:
+        from models import TenantAPIKey
+        row = (db.query(TenantAPIKey)
+               .filter(TenantAPIKey.api_key == key, TenantAPIKey.is_active.is_(True)).one_or_none())
+    except Exception:
+        return None
+    return row.tenant_id if row is not None else None
+
+
 def may_touch(obj, db, method: str) -> bool:
-    """Per-object gate: reads stay as grant_restrict decides, changes need the own tenant."""
-    w = wall(db)
-    if w is None or (method or "").upper() in READ_METHODS:
+    """Per-object gate: reads stay as grant_restrict decides, changes need the own tenant.
+
+    7128/I4: the wall also holds the other way round. An upload of another
+    tenant than the gateway's (a private customer's personal tenant, a
+    customer of the hub) is changed only by a caller of that tenant. Before,
+    an agent of the operator's own tenant met no wall and could delete or
+    overwrite such an object whenever it was public or shared with it."""
+    if (method or "").upper() in READ_METHODS:
         return True
-    return obj is not None and getattr(obj, "origin_tenant", None) in w
+    if obj is None:
+        return False
+    w = wall(db)
+    origin = getattr(obj, "origin_tenant", None)
+    if w is not None:
+        return origin in w
+    if not grant_restrict.current_scope() or not origin:
+        return True
+    if origin == _key_tenant(db):
+        return True
+    return origin in grant_restrict.trusted_tenants(db)
 
 
 def sql_filter(model, db, mine: bool = False):

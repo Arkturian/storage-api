@@ -116,9 +116,22 @@ def plainly_public(obj) -> bool:
     return bool(getattr(obj, "is_public", False)) and not md.get("private_media")
 
 
-def allowed(obj, db, *, tenant: bool = True) -> bool:
+# granted_via of grants from assets_share (routes._SHARE_VIA/_SHARE_RO_VIA).
+SHARE_PREFIXES = ("share:", "share-ro:")
+
+
+def _not_a_share(MediaGrant):
+    """SQL criterion: a grant that does not come from a share."""
+    from sqlalchemy import and_, or_
+    return or_(MediaGrant.granted_via.is_(None),
+               and_(*[~MediaGrant.granted_via.like(p + "%") for p in SHARE_PREFIXES]))
+
+
+def allowed(obj, db, *, tenant: bool = True, shares: bool = True) -> bool:
     """True when no restriction is active, or the row is visible under it.
-    tenant=False leaves out the #4087 tenant read (for changing requests)."""
+    tenant=False leaves out the #4087 tenant read (for changing requests).
+    shares=False leaves out grants from a share (share:/share-ro:): a share
+    lets the recipient read, never delete or overwrite (7128/I4)."""
     scope = current_scope()
     if not scope:
         return True
@@ -129,7 +142,10 @@ def allowed(obj, db, *, tenant: bool = True) -> bool:
     if db is None:
         return False
     from models import MediaGrant
-    if db.query(MediaGrant.id).filter(MediaGrant.object_id == obj.id, MediaGrant.scope == scope).first() is not None:
+    q = db.query(MediaGrant.id).filter(MediaGrant.object_id == obj.id, MediaGrant.scope == scope)
+    if not shares:
+        q = q.filter(_not_a_share(MediaGrant))
+    if q.first() is not None:
         return True
     if level_readable(obj, db):
         return True

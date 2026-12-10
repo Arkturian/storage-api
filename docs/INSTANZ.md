@@ -507,6 +507,24 @@ Uploads mit dem Hauptschlüssel gehören `system@api`. Ein Mensch kann sie dann 
 - **Live am Kern:** 3e39b32 seit 08.12.2026 16:41:09Z. Ohne Schlüssel kommt intern 401, von außen sperrt nginx `/admin` (403).
 - **Rückweg:** storage-api auf den Stand davor. Die Route fehlt dann. Geprobt ist der Rückweg mit dem Probe-Paar vom 08.12.2026 (13:38Z, Abschnitt oben), das alle Änderungen dieses Tages deckt. Die Tabelle ist additiv und bleibt stehen. Übertragene Objekte behalten ihren neuen Eigentümer. Zurück an einen Menschen geht es über dieselbe Route mit dem alten Eigentümer aus dem Protokoll (`ids` statt `link_id`). Zurück an `system@api` geht nicht, weil es kein Mensch der auth-api ist (422 `zielkonto_unbekannt`). Das Protokoll hält den alten Stand fest.
 
+## Speicherbereich je Privatkunde (Projekt 56, 7128/I4)
+
+Ein Privatkunde hat einen persönlichen Mandanten `user-<uuid12>` (7128/I2). Lädt sein Assistent über das MCP-Gateway hoch, gehört das Objekt `system@api`, trägt `origin_tenant` = seinen Mandanten und eine Bindung an den Bereich des Assistenten. Die Trennung tragen das Objekt-Tor (`_grant_restriction_gate`, #3030), die Wand (`storage/tenant_wall.py`, #4007) und die Verschlüsselung privater Konten (Projekt 39 N1). Drei Löcher sind seit 7128/I4 zu (Befund 7138):
+
+- **Signatur nur am Medienweg:** `?sig=` lässt das Objekt-Tor nur noch bei `GET`/`HEAD` von `/storage/media/{id}` aus, denn nur dort prüft die Route die Signatur selbst. Vorher kam ein eingeschränkter Aufrufer mit `?sig=x` auf jeder Objekt-Route am Tor vorbei, auch bei `DELETE` und `PATCH` (G9).
+- **Freigaben öffnen nur das Lesen:** Eine Bindung aus `assets_share` (`granted_via` `share:` oder `share-ro:`) zählt hinter dem Gateway nur für lesende Aufrufe. Ändern und Löschen brauchen eine Bindung aus dem Upload oder einem Umzug. Die Präfixe stehen einmal in `grant_restrict.SHARE_PREFIXES`.
+- **Die Wand gilt in beide Richtungen:** Ein Objekt eines anderen Mandanten als des Gateway-Schlüssels (`origin_tenant` gesetzt) ändert nur ein Aufrufer, dessen geprüfte Mandanten (`X-Caller-Tenant`, `X-Grant-Scope-Tenants`) ihn enthalten. Vorher traf ein Agent des Betreiber-Mandanten keine Wand und durfte ein öffentliches oder ihm freigegebenes Objekt eines Kunden löschen.
+- **Stückweises Hochladen:** Den Bereich (`grant_scope`) legt das erste Stück fest. Ein späteres Stück mit anderem Bereich gibt 409 `scope_changed`. Vorher entschied das erste Stück über die Verschlüsselung und das letzte über die Bindung, so konnte Klartext im Bereich eines privaten Kontos landen.
+
+**Prüfen:** `tests/test_privatkunde_speicher_7128_i4.py` am REST-Pfad (Besitzer liest, ändert, löscht; zweiter Privatkunde, Betreiber-Agent und Freigabe-Empfänger bekommen 404; falsche Signatur am Medienweg 403). Am echten Datenweg mit zwei Prüfkonten belegen es 7128/I11 und I12, die Gegenprüfung macht I10.
+
+**Grenzen:**
+- Gateway-Uploads gehören weiter `system@api`. Ein Besitzer je Mensch wäre ein Umbau mit Datenumzug. Die Trennung hängt deshalb an Bindungen und Wand, ohne `X-Grant-Scope-Restrict` (Superadmin, Dienstschlüssel) gelten sie nicht.
+- `X-On-Behalf-Of` prüft keinen Mandanten. Im Auftrag handeln nur Dienstschlüssel am Kern, die selbst prüfen. Die Nutzung dieser Schlüssel wird mit #5905 sichtbar.
+- Ein Bereich `comm-message:` nennt selbst keinen Inhaber (`privat.py`). comm lädt solche Medien aber immer mit `X-On-Behalf-Of` der Inhaberin hoch, und diese Person zählt für die Verschlüsselung (`_upload_inhaber`). Medien privater Empfängerinnen liegen deshalb verschlüsselt (#6041, Comm 10.12.).
+
+**Rückweg:** Revert, nur Code, keine Daten. Laufende stückweise Uploads verfallen nach der Sitzungsdauer.
+
 ## Instanz oneal (aiserver): von Hand gehoben (#4516)
 
 oneal läuft nicht über den Kundenlauf, sondern als eigener Dienst unter `/var/www/storage-api` auf aiserver. Unit `storage-api` (uvicorn :8001, User gsgbot) und `celery-worker`, SQLite `/var/lib/storage-api/storage.db`. Ausgerollt wird von Hand per SSH, nie über `deploy-aiserver` in `deploy.yml`: Dessen `git clean -fd` und `reset --hard` würden die lokale `requirements.txt` verwerfen.
