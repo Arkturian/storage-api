@@ -4240,6 +4240,7 @@ def _serve_encrypted(obj, db, current_user, *, signed: bool, kid, exp, request, 
 @router.head("/media/{object_id}")
 def head_media_variant(
     object_id: int,
+    request: Request,
     variant: Optional[str] = Query(None, description="thumbnail | medium | full"),
     db: Session = Depends(get_db),
     current_user: Optional[User] = Depends(get_current_user_optional),
@@ -4254,6 +4255,11 @@ def head_media_variant(
     cases where the middleware is bypassed (e.g. internal direct hits).
     """
     obj = db.query(StorageObject).filter(StorageObject.id == object_id).first()
+    # #5748. A request carrying signature parameters keeps the old order: the
+    # middleware in main.py verifies them in production, this fallback does not.
+    _qp = request.query_params
+    _anonym_verbergen(obj, current_user,
+                      signed=bool(_qp.get("exp") or _qp.get("kid") or _qp.get("sig") or _qp.get("s")))
     if not obj:
         raise HTTPException(status_code=404, detail="Not found")
 
@@ -4383,6 +4389,29 @@ def _check_media_access(obj, current_user, db=None) -> None:
     if _is_privileged_admin(current_user, db):
         return
     raise HTTPException(status_code=403, detail="Access denied")
+
+
+def _anonym_verbergen(obj, current_user, signed: bool = False) -> None:
+    """#5748: without key and signature, nothing tells an existing hidden
+    object from a missing number.
+
+    The portal and the apps probe /storage/media/{id} with HEAD and fetch a
+    signature only after a 403 (CloudV2, cloud-v2 medienSignatur.ts:254), so a
+    hidden object must stay 403. Before, a missing, tombstoned or expired
+    number answered 404, a non-public one 403 or 451 (pending safety): anyone
+    could count which numbers are taken. Now every number that is not plainly
+    public answers like a private one. Callers with a key keep the old,
+    precise answers."""
+    if current_user is not None or signed:
+        return
+    hidden = (obj is None or getattr(obj, "tombstoned_at", None) is not None or _ist_abgelaufen(obj)
+              or not _grant_restrict.plainly_public(obj))
+    if hidden:
+        raise HTTPException(status_code=403, detail=ANONYM_VERBORGEN)
+
+
+# Same body as the private_media answer of _check_presence_and_privacy.
+ANONYM_VERBORGEN = {"error": "This object is private", "code": "private_media"}
 
 
 def _is_public_default_master(current_user) -> bool:
@@ -4847,6 +4876,7 @@ def get_media_variant(
 
     # Public endpoint - allow access to any storage object by globally unique ID
     obj = db.query(StorageObject).filter(StorageObject.id == object_id).first()
+    _anonym_verbergen(obj, current_user, signed=_signed)  # #5748
 
     if not obj:
         raise HTTPException(status_code=404, detail="Not found")
@@ -5763,6 +5793,7 @@ def get_media_trim_bounds(
     """
     # Get storage object from database
     obj = db.query(StorageObject).filter(StorageObject.id == object_id).first()
+    _anonym_verbergen(obj, current_user)  # #5748
 
     if not obj:
         raise HTTPException(status_code=404, detail="Storage object not found")
@@ -5900,6 +5931,7 @@ def _compute_and_store_focal(obj: Any, db: Session, object_id: int) -> Dict[str,
 def _focal_access_check(object_id: int, db: Session, current_user: Optional[User]) -> Any:
     """Load an image object for focal ops (public-by-ID like the media endpoint)."""
     obj = db.query(StorageObject).filter(StorageObject.id == object_id).first()
+    _anonym_verbergen(obj, current_user)  # #5748
     if not obj:
         raise HTTPException(status_code=404, detail="Storage object not found")
     # Same gates as the media endpoint: who may see it (#2914), then the
@@ -6375,6 +6407,10 @@ def get_object_metadata(
         if _grant_restrict.level_readable(cand, db):
             obj = cand
 
+    if current_user is None:
+        # #5748: anonymous lookups of a non-public number used to answer 401
+        # (found in the default tenant) or 404 (missing) — countable.
+        _anonym_verbergen(obj, current_user)
     if not obj:
         raise HTTPException(status_code=404, detail="Not found")
 

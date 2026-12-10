@@ -64,7 +64,9 @@ def test_falsche_signatur_ist_403_ohne_suche(client, methode):
 
 @pytest.mark.parametrize("methode", ["GET", "HEAD"])
 def test_ohne_signatur_bleibt_404(client, methode):
+    """Without a signature the number is still looked up. #5748: anonymous
+    callers get 403 for a missing number too (same as a hidden one)."""
     c, abfragen = client
     r = c.request(methode, "/storage/media/999999999")
-    assert r.status_code == 404
+    assert r.status_code == 403
     assert "StorageObject" in abfragen

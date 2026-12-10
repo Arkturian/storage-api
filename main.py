@@ -304,8 +304,12 @@ async def storage_media_head_headers(request: Request, call_next):
                 obj = db.query(StorageObject).filter(StorageObject.id == object_id).first()
             finally:
                 db.close()
+            # #5748: without key and signature a missing number answers like a
+            # hidden one (403), as tombstoned and expired ones below; the portal
+            # fetches a signature only after a 403 (cloud-v2 medienSignatur.ts).
+            _anonym = not _head_signed and not request.headers.get("x-api-key")
             if not obj:
-                return Response(status_code=404, headers=_apply_cors_for_head({}, request))
+                return Response(status_code=403 if _anonym else 404, headers=_apply_cors_for_head({}, request))
             # #3030: narrowed to one grant scope, a non-public row needs its grant.
             from storage import grant_restrict as _gr
             if _gr.current_scope() and not _head_signed:
@@ -320,7 +324,7 @@ async def storage_media_head_headers(request: Request, call_next):
             # confirm existence, size and type of both.
             from storage.routes import _ist_abgelaufen as _expired
             if getattr(obj, "tombstoned_at", None) is not None or _expired(obj):
-                return Response(status_code=404, headers=_apply_cors_for_head({}, request))
+                return Response(status_code=403 if _anonym else 404, headers=_apply_cors_for_head({}, request))
 
             # Safety quarantine — mirror /storage/media GET behavior.
             # We don't have a current_user in middleware (auth happens in

@@ -548,6 +548,16 @@ Gateway-Uploads gehören `system@api` und sind an den Bereich des Agenten gebund
 
 **Rückweg:** Code zurücknehmen. Danach löscht wieder nur der Eigentümer. Die Bindungen aus dem Nachtrag entfernt `--undo`.
 
+## Speichernummern nicht zählbar (#5748)
+
+Ohne Schlüssel und ohne Signatur antworten `GET`/`HEAD /storage/media/{id}`, `/storage/media/{id}/trim-bounds`, `/storage/media/{id}/focal` und `GET /storage/objects/{id}` für **jede Nummer, die nicht offen öffentlich ist**, gleich: 403 mit `{"error": "This object is private", "code": "private_media"}`. Dazu zählen fehlende, gelöschte (tombstoned), abgelaufene, nicht öffentliche und `private_media`-Objekte, auch während der Sicherheitsprüfung (vorher 451). Vorher gab es 404 bzw. 401 für das eine und 403 für das andere, und man konnte zählen, welche Nummern belegt sind. Code: `routes._anonym_verbergen`, im HEAD-Weg von `main.py` dieselbe Regel.
+
+- **Warum 403 und nicht 404:** Das Portal holt eine Signatur nur nach einem 403 (cloud-v2 `medienSignatur.ts:254`). Comm, content-api, content-app, markdown-api und die Apple-Apps unterscheiden 403 und 404 nicht (Antworten am 10.12. an #5748).
+- **Mit Schlüssel** bleiben die genauen Antworten (404 bei fehlender Nummer). Eine falsche Signatur bleibt 403 `invalid_signature`.
+- **Grenze:** Offen öffentliche Objekte bleiben ohne Schlüssel erkennbar, ebenso ihre Sicherheitsprüfung (451). Das ist gewollt, sie sind öffentlich. Bei einer gelöschten, früher öffentlichen Datei zeigt das Portal „nicht freigegeben“ statt „weg“.
+
+**Rückweg:** Revert, nur Code.
+
 ## Instanz oneal (aiserver): von Hand gehoben (#4516)
 
 oneal läuft nicht über den Kundenlauf, sondern als eigener Dienst unter `/var/www/storage-api` auf aiserver. Unit `storage-api` (uvicorn :8001, User gsgbot) und `celery-worker`, SQLite `/var/lib/storage-api/storage.db`. Ausgerollt wird von Hand per SSH, nie über `deploy-aiserver` in `deploy.yml`: Dessen `git clean -fd` und `reset --hard` würden die lokale `requirements.txt` verwerfen.
