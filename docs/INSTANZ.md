@@ -537,6 +537,17 @@ Ein Privatkunde hat einen persönlichen Mandanten `user-<uuid12>` (7128/I2). Lä
 
 **Rückweg:** Revert, nur Code, keine Daten. Laufende stückweise Uploads verfallen nach der Sitzungsdauer.
 
+## Menschen löschen die Dateien ihrer Agenten (#5585)
+
+Gateway-Uploads gehören `system@api` und sind an den Bereich des Agenten gebunden (`cloud-session:<Name>`). Löschen durfte bisher nur der Eigentümer oder ein Admin, also kein Mensch.
+
+- **Regel:** `_perform_delete` lässt außer Eigentümer und Admin auch eine Person löschen, die als Inhaberin gebunden ist: `cloud-user:<ihre id>` mit `granted_via` aus `routes.BESITZ_VIA` (`upload`, `nachtrag-5585`). Freigaben (`share:`, `share-ro:`, `share`) zählen nicht, Maschinenkonten (`…@api`) nie. Der Weg ist der Portal-Dienstschlüssel mit `X-On-Behalf-Of`. Ändern über die Bindung gibt es nicht, nur Löschen.
+- **Neue Uploads:** Das MCP-Gateway nennt bei Agenten-Aufrufen den Besitzer aus `owner_id` als `X-Caller-Person` (Content, eigenes Issue). Dann bindet `_mit_person` ihn beim Upload ohne weitere Änderung hier. Ohne den Kopf bleibt alles wie bisher.
+- **Bestand:** `scripts/nachtrag_besitzer_5585.py --csv <liste>` (Probelauf), `--apply`, `--undo`. Die Liste (agent, owner_id, owner_email, seit_utc, grundlage) liefert AuthAPI aus `audit_logs` (`agent_assignment_changed`, seit 13.11.2026 08:10Z). Gebunden werden nur Uploads ab `seit_utc`, also ab dem heutigen Besitzer. Agenten ohne Besitzer bleiben aus. Das Skript ändert und löscht keine bestehende Bindung, `--undo` entfernt genau die eigenen Zeilen. Die Ausgabe nennt Besitzer nur mit `owner_id`.
+- **Grenzen:** Agenten, deren Besitz nur „spätestens seit 13.11.“ belegt ist, bekommen ältere Dateien nicht. Darüber entscheidet Cloud. Bereiche umbenannter oder gelöschter Agenten stehen nicht in der Liste und bleiben ungebunden.
+
+**Rückweg:** Code zurücknehmen. Danach löscht wieder nur der Eigentümer. Die Bindungen aus dem Nachtrag entfernt `--undo`.
+
 ## Instanz oneal (aiserver): von Hand gehoben (#4516)
 
 oneal läuft nicht über den Kundenlauf, sondern als eigener Dienst unter `/var/www/storage-api` auf aiserver. Unit `storage-api` (uvicorn :8001, User gsgbot) und `celery-worker`, SQLite `/var/lib/storage-api/storage.db`. Ausgerollt wird von Hand per SSH, nie über `deploy-aiserver` in `deploy.yml`: Dessen `git clean -fd` und `reset --hard` würden die lokale `requirements.txt` verwerfen.

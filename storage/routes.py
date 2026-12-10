@@ -1988,12 +1988,14 @@ def ensure_principal(
     try:
         user, created = _principals.sicherstellen(db, email, payload.display_name)
     except Exception as exc:
-        print(f"principal ensure: could not create {email}: {type(exc).__name__}", flush=True)
+        print(f"principal ensure: could not create a principal: {type(exc).__name__}", flush=True)
         raise HTTPException(status_code=500, detail={"error": "could not create principal", "code": "create_failed"})
+    # #5905: no part of a key and no e-mail address in the journal.
+    from storage.service_keys import fingerprint as _fp
     if created:
-        print(f"principal ensure: created {email} (id={user.id}) via service key {(api_key or '')[:6]}…", flush=True)
+        print(f"principal ensure: created id={user.id} via service key fp={_fp(api_key or '')}", flush=True)
     else:
-        print(f"principal ensure: {email} already present (id={user.id})", flush=True)
+        print(f"principal ensure: already present id={user.id}", flush=True)
     return {"id": user.id, "email": user.email, "created": created}
 
 
@@ -6854,10 +6856,35 @@ def like_object(
     return {"id": obj.id, "likes": obj.likes}
 
 
-def _perform_delete(object_id: int, db: Session, owner_user_id: int, is_admin: bool = False) -> dict:
-    """Internal function to perform object deletion with cascade."""
+# #5585: bindings that make a person the holder of an object although another
+# account (system@api behind the gateway) owns the row: the binding at upload
+# and the backfill for files of the person's own agents. Shares never count.
+BESITZ_VIA = ("upload", "nachtrag-5585")
+
+
+def _person_besitzt(object_id: int, user, db: Session) -> bool:
+    """True when `user` is a person bound to the object as its holder (#5585)."""
+    if user is None or getattr(user, "id", None) is None:
+        return False
+    if (getattr(user, "email", "") or "").lower().endswith("@api"):
+        return False  # machine accounts are never persons
+    from models import MediaGrant
+    return (db.query(MediaGrant.id)
+            .filter(MediaGrant.object_id == object_id,
+                    MediaGrant.scope == f"cloud-user:{int(user.id)}",
+                    MediaGrant.granted_via.in_(BESITZ_VIA))
+            .first() is not None)
+
+
+def _perform_delete(object_id: int, db: Session, owner_user_id: int, is_admin: bool = False,
+                    user=None) -> dict:
+    """Internal function to perform object deletion with cascade.
+
+    #5585: besides the owner and an admin, a person bound as holder (BESITZ_VIA)
+    may delete, e.g. the human owner of the agent that uploaded the file."""
     obj = db.query(StorageObject).filter(StorageObject.id == object_id).first()
-    if not obj or (obj.owner_user_id != owner_user_id and not is_admin):
+    if not obj or (obj.owner_user_id != owner_user_id and not is_admin
+                   and not _person_besitzt(object_id, user, db)):
         raise HTTPException(status_code=404, detail="Not found or forbidden")
 
     # Cancel Mac transcoding job if exists
@@ -7089,7 +7116,7 @@ def delete_object(
 ):
     """Delete storage object (legacy path without /objects/)."""
     is_admin = _is_privileged_admin(current_user, db)
-    return _perform_delete(object_id, db, current_user.id, is_admin)
+    return _perform_delete(object_id, db, current_user.id, is_admin, user=current_user)
 
 
 @router.delete("/objects/{object_id}")
@@ -7100,7 +7127,7 @@ def delete_object_alt(
 ):
     """Delete storage object (intuitive path with /objects/)."""
     is_admin = _is_privileged_admin(current_user, db)
-    return _perform_delete(object_id, db, current_user.id, is_admin)
+    return _perform_delete(object_id, db, current_user.id, is_admin, user=current_user)
 
 
 class StorageObjectUpdate(BaseModel):
