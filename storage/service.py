@@ -1459,6 +1459,12 @@ def bulk_delete_objects(
     if not privileged:
         q = q.filter(StorageObject.owner_user_id == current_user.id)
 
+    # #5611: a reserved collection (pdf-themes) is changed only by its writer key,
+    # which cannot reach this route; a mass delete leaves it alone.
+    from sqlalchemy import or_
+    from storage import sammlungen
+    q = q.filter(or_(StorageObject.collection_id.is_(None), ~StorageObject.collection_id.in_(sorted(sammlungen.NAMEN))))
+
     initial_objects = q.all()
     if not initial_objects:
         return 0

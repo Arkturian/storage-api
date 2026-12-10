@@ -43,6 +43,14 @@ Who holds which profile (read from the callers' code, 21.11.2026):
                  without expiry as its own machine account (week-sheet entries,
                  and on failure a screenshot bound to one agent), lists and reads
                  back only those. No sign, no delete, no grants, nothing public.
+  pdf-themes-schreiber  the MCP gateway, only for callers with
+                 storage:pdf-themes:schreiben (#5611, AuthAPI 7049): stores private
+                 files into the reserved collection pdf-themes as its own machine
+                 account, lists and reads them, deletes them. Writes nowhere else;
+                 no other key writes there (storage/sammlungen.py).
+  pdf-themes-leser  markdown-api of the instance (#5611): lists the collection
+                 pdf-themes of its tenant with checksums, whoever stored the rows,
+                 and reads their bytes, private ones included. Nothing else.
 """
 import re
 from typing import Callable, Iterable, Mapping, Optional
@@ -59,6 +67,8 @@ CHAT_SIGNER = "chat-signer"
 KI_ABLAGE = "ki-ablage"
 PORTAL_DIENST = "portal-dienst"
 RUNDGANG = "rundgang"
+PDF_THEMES_SCHREIBER = "pdf-themes-schreiber"
+PDF_THEMES_LESER = "pdf-themes-leser"
 # Profiles whose every call must act for a person (main.py, before any handler).
 ON_BEHALF_REQUIRED = frozenset({PORTAL_DIENST})
 
@@ -128,6 +138,16 @@ ROUTE_PROFILES = {
         ("GET", "/storage/list"),
         ("GET", r"/storage/media/[0-9]+"),
     ),
+    PDF_THEMES_SCHREIBER: (
+        ("POST", "/storage/upload"),
+        ("GET", "/storage/list"),
+        ("GET", r"/storage/media/[0-9]+"),
+        ("DELETE", _OBJECT),
+    ),
+    PDF_THEMES_LESER: (
+        ("GET", "/storage/list"),
+        ("GET", r"/storage/media/[0-9]+"),
+    ),
 }
 
 _COMPILED = {
@@ -155,6 +175,9 @@ _CLOUD_NODE_SCOPE_PREFIXES = ("cloud-session:", "cloud-session-x:")
 # ki-ablage: an encrypted result for a person, optionally bound to her agent.
 _KI_ABLAGE_FIELDS = _INGEST_FIELDS | {"encrypted", "ai_mode"}
 _KI_ABLAGE_SCOPE_PREFIXES = ("cloud-session:", "cloud-session-x:")
+# pdf-themes-schreiber: a private theme file into the reserved collection, nothing bound.
+_PDF_THEMES_FIELDS = {"file", "original_filename", "context", "collection_id", "is_public", "private",
+                      "reuse_existing", "ai_mode", "analyze"}
 # rundgang: a private file without expiry, at most one agent may open it.
 _RUNDGANG_FIELDS = _INGEST_FIELDS | {"ai_mode", "analyze"}
 _RUNDGANG_SCOPE_RE = re.compile(r"cloud-session:[^\s,:]{1,80}")
@@ -259,6 +282,22 @@ def rundgang_upload_problem(form, headers: Mapping[str, str]) -> Optional[str]:
     scopes = form.get("grant_scope")
     if scopes is not None and len([p for p in str(scopes).split(",") if p.strip()]) > 1:
         return "grant_scope must be one agent scope cloud-session:<Agent>"
+    if form.get("ai_mode", "none") != "none":
+        return "ai_mode must be none"
+    if form.get("analyze", "false") != "false":
+        return "analyze must be false"
+    return None
+
+
+def pdf_themes_upload_problem(form, headers: Mapping[str, str], collection: str) -> Optional[str]:
+    """#5611: the theme writer stores a private file into its collection, nothing else."""
+    problem = _private_upload_problem(
+        form, headers, lambda scope: False, "grant_scope is not allowed", fields=_PDF_THEMES_FIELDS,
+        refused_headers=_INGEST_REFUSED_HEADERS)
+    if problem:
+        return problem
+    if form.get("collection_id") != collection:
+        return f"collection_id must be {collection}"
     if form.get("ai_mode", "none") != "none":
         return "ai_mode must be none"
     if form.get("analyze", "false") != "false":

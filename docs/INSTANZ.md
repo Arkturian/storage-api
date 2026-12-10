@@ -15,6 +15,8 @@ Ein Dienst einer Instanz, etwa die project-api, braucht einen Schlüssel der sto
 | `rundgang` | nächtlicher Kundenrundgang ohne KI auf den Runnern am Kern (Projekt 54/I2, #5661), eigenes Maschinenkonto `rundgang.<mandant>@api`. Genau drei Wege: `POST /storage/upload` (nur `private=true`, `is_public=false`, `reuse_existing=false`, `ai_mode` nur `none`, `analyze=false`, Felder `file`, `original_filename`, `context`, höchstens ein `grant_scope` der Form `cloud-session:<Agent>`; kein `ttl_hours`, also ohne Ablauf; sonst 403 `ingest_upload_refused`), `GET /storage/list` (nur eigene Objekte), `GET /storage/media/{id}` (eigene Dateien zurücklesen). Kein Signieren, Löschen, Grants, nichts öffentlich. Ablage des Werts am Kern: systemd-creds `/etc/kundenrundgang/tresor/kern_storage_schluessel.cred` (Cloud-Operator). Test: `tests/test_rundgang_5661.py` | keiner |
 | `chat-signer` | Anhänge im Chat (content-api, 6689/I2): eigene Datei eines Menschen oder Agenten an genau einen `chat:<kanal-id>` binden, wieder lösen, alle Bindungen eines Kanals entfernen, `chat:` als einziger Schlüssel signieren | keiner nötig; der Befehl setzt fest `chat:*` und `--publish chat` |
 | `portal-dienst` | cloud-api einer Kundeninstanz (#4821, Entscheid Cloud 7f92e6b9): die privaten Dateien eines Menschen im Portal (`/api/media`, Freigaben an Menschen), **jeder Aufruf mit `X-On-Behalf-Of`**, sonst 403 `on_behalf_required`. Genau fünf Wege: `POST /storage/principals/ensure`, `POST /storage/upload` (nur `private=true`, nie öffentlich, keine Stufe, sonst 403 `ingest_upload_refused`), `GET /storage/media/{id}`, `GET /storage/list`, `DELETE /storage/{id}`. Kein Signieren, keine Grants, kein `klartext-kopie`. Der Befehl setzt `is_service` und `may_assert_origin` (#4009). Variable der cloud-api: `STORAGE_SERVICE_API_KEY`. Test: `tests/test_portal_dienst_4821.py` | keiner |
+| `pdf-themes-schreiber` | MCP-Gateway, nur für Aufrufer mit `storage:pdf-themes:schreiben` (#5611): private Dateien in die reservierte Collection `pdf-themes` hochladen (nur dorthin, nie öffentlich, ohne `grant_scope`, ohne KI, ohne `X-On-Behalf-Of`), sie auflisten, lesen und löschen; ändert nichts außerhalb der Collection | keiner |
+| `pdf-themes-leser` | markdown-api der Instanz (#5611): `GET /storage/list?collection_id=pdf-themes` im eigenen Mandanten, gleich wer die Zeilen abgelegt hat, mit `checksum`; die Bytes dieser Objekte, auch private, nie verschlüsselte. Sonst nichts | keiner |
 
 Ein Scope ist ein genauer Name oder `<art>:*` für eine Art, die dem Profil gehört (heute `chat:*` bei `chat-signer` und `aufgabe:*` bei `project-uploader`). Andere Platzhalter lehnt der Befehl mit `invalid_scope` ab. `--publish <art>` trägt die Ziel-Art des Bindungsschritts am Schlüssel ein (Spalte `publish_families`).
 
@@ -68,7 +70,7 @@ Zuletzt geprobt: 29.11.2026 auf arkserver (Release und Rückweg siehe #4359).
 
 ### Grenzen
 
-- Nur die vier Profile oben.
+- Nur die Profile in der Tabelle oben.
 - `--tenant` muss als Zeile in `tenants` stehen, sonst `refused code=tenant_unknown`. Der Befehl legt nie selbst einen Mandanten an, damit ein Tippfehler keinen Geistermandanten erzeugt. **Seit #5553 legt der Start der storage-api den Mandanten der Instanz (`DEFAULT_TENANT_ID`) an**, neben `arkturian` und `oneal`, ohne `is_system` und ohne Schlüssel. Eine vorhandene Zeile bleibt, wie sie ist; eine inaktive wird wieder aktiv. Anlass: Auf ele lagen alle Objekte und Schlüssel unter `ele`, aber die Zeile fehlte, weil die Schlüssel nicht über `upsert_tenant_key` angelegt waren. Nach dem nächsten Start mit diesem Stand geht der Kundenlauf dort ohne Handarbeit. Live am Kern 9952142 seit 09.12.2026 19:13Z. Am Kern steht `DEFAULT_TENANT_ID=arkserver`, deshalb gibt es dort seither die Zeile `arkserver` (3 Objekte, kein Schlüssel); sie wirkt nur auf die Mandantenübersicht der Admin-Route. Rückweg: Revert; die Zeile in `tenants` bleibt und stört den alten Stand nicht. Zuletzt geprobt am 09.12.2026: zurück 19:14:34Z (Health grün, 1574fe9), wieder vor 19:14:45Z (Health grün, 9952142). Grenze: Mit der Zeile ist der Instanzmandant über `DELETE /tenants/{id}` löschbar wie jeder andere angelegte Mandant (geschützt sind nur `arkturian` und `oneal`). Grenze: Ein ungültiger `DEFAULT_TENANT_ID` lässt den Bootstrap wie bisher mit „Tenant bootstrap failed“ im Log scheitern.
 - Der Befehl braucht Zugriff auf die Datenbank der storage-api und Schreibrecht auf die Zieldatei. Er läuft also auf dem Rechner der storage-api. Liegt der Dienst auf einem anderen Rechner, wird die Datei dorthin übertragen, ohne dass der Wert in eine Nachricht kommt.
 
@@ -557,6 +559,19 @@ Ohne Schlüssel und ohne Signatur antworten `GET`/`HEAD /storage/media/{id}`, `/
 - **Grenze:** Offen öffentliche Objekte bleiben ohne Schlüssel erkennbar, ebenso ihre Sicherheitsprüfung (451). Das ist gewollt, sie sind öffentlich. Bei einer gelöschten, früher öffentlichen Datei zeigt das Portal „nicht freigegeben“ statt „weg“.
 
 **Rückweg:** Revert, nur Code.
+
+## Reservierte Collection `pdf-themes` (#5611)
+
+Die PDF-Themes einer Instanz liegen in der Collection `pdf-themes` (#5605, Entscheid Cloud aad2d093). Was dort liegt, verändert das Erscheinungsbild der Dokumente des Kunden nach außen. Deshalb schreibt sie nur ein Schlüssel des Profils `pdf-themes-schreiber`; das MCP-Gateway gibt ihn nur Aufrufern mit dem Recht `storage:pdf-themes:schreiben` (AuthAPI, Beitrag 7049; auf Kundeninstanzen entscheidet der Inhaber). Die Regel steht an einer Stelle, `storage/sammlungen.py`.
+
+- **Gesperrt für jeden anderen Schlüssel, auch den Hauptschlüssel** (403 `collection_reserved`): Hochladen in die Collection über `upload`, `upload-stream`, `upload-chunk`, `upload-ticket` und `fetch`; `PATCH` mit `collection_id = pdf-themes`; jeder ändernde Aufruf auf einem Objekt der Collection (Tor `_sammlung_gate` am Router). `bulk-delete` lässt die Collection aus. `admin/clean-tenant` löscht wie bisher den ganzen Mandanten samt Collection.
+- **Schreiber:** schreibt nur in die Collection und ändert nur ihre Objekte. Ersetzen heißt löschen und neu hochladen.
+- **Leser:** listet nur `collection_id=pdf-themes` (sonst 403 `collection_required`), ohne Besitzer-Felder, und liest die Bytes, auch private.
+- **Schlüssel anlegen:** `scripts/service_keys.py create --profile pdf-themes-leser` (markdown-api) bzw. `--profile pdf-themes-schreiber` (Gateway) im Bootstrap und Kundenlauf (Cloud-release).
+
+**Prüfen:** `tests/test_pdf_themes_5611.py` (Hauptschlüssel und fremder Schlüssel 403 auf allen Wegen, Schreiber nur dorthin, Leser nur die Collection, auch privat, fremder Mandant nichts, `bulk-delete` lässt aus, beide Profile per Befehl).
+
+**Rückweg:** Revert, nur Code. Ein alter Stand kennt die Profile nicht, solche Schlüssel dürfen dort nichts; die Collection ist dann wieder offen wie jede andere.
 
 ## Instanz oneal (aiserver): von Hand gehoben (#4516)
 

@@ -74,6 +74,9 @@ SUPPORTED = {
     # #4821: cloud-api of a customer instance, private media of its people.
     route_profiles.PORTAL_DIENST: ProfileRule(scope_required=False, scopes_allowed=False, is_service=True,
                                               may_assert_origin=True, adopt_unprofiled=True),
+    # #5611: the theme writer (MCP gateway) and reader (markdown-api) of an instance.
+    route_profiles.PDF_THEMES_SCHREIBER: ProfileRule(scope_required=False, scopes_allowed=False),
+    route_profiles.PDF_THEMES_LESER: ProfileRule(scope_required=False, scopes_allowed=False),
     route_profiles.CHAT_SIGNER: ProfileRule(scope_required=True, scopes_allowed=True,
                                             wildcard_kinds=frozenset({"chat"}),
                                             publish_kinds=frozenset({"chat"}),

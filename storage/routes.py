@@ -742,7 +742,37 @@ def _grant_restriction_gate(request: Request) -> None:
         raise HTTPException(status_code=404, detail="Not found")
 
 
-router = APIRouter(dependencies=[Depends(_grant_restriction_gate)])
+def _sammlung_gate(request: Request) -> None:
+    """#5611: a changing call on an object of a reserved collection only with its
+    writer key, and the writer key changes nothing else. Reads pass."""
+    if (request.method or "").upper() in _tenant_wall.READ_METHODS:
+        return
+    raw = request.path_params.get("object_id")
+    if raw is None:
+        return
+    try:
+        oid = int(raw)
+    except (TypeError, ValueError):
+        return
+    from storage import sammlungen
+    # Same session source as the routes (honours dependency overrides, like
+    # main._key_limits) and closed before the handler runs (#2315).
+    import inspect
+    source = request.app.dependency_overrides.get(get_db, get_db)()
+    gen = source if inspect.isgenerator(source) else None
+    db = next(gen) if gen is not None else source
+    try:
+        obj = db.query(StorageObject).filter(StorageObject.id == oid).first()
+        row = _presented_tenant_key(request, db)
+        profile = getattr(row, "route_profile", None)
+        if obj is not None or sammlungen.schreibt(profile):
+            sammlungen.objekt_pruefen(obj, profile)
+    finally:
+        if gen is not None:
+            gen.close()
+
+
+router = APIRouter(dependencies=[Depends(_grant_restriction_gate), Depends(_sammlung_gate)])
 
 
 class BulkDeleteRequest(BaseModel):
@@ -2025,6 +2055,7 @@ async def create_upload_ticket(
     """
     import secrets as _secrets
 
+    _sammlung_ziel(request, db, collection_id)  # #5611
     grant_scope = _upload_scopes(request, db, current_user, grant_scope)  # #4969, 6924/I5
     asked_encrypted = encrypted
     if not encrypted and await _privat_pflicht(db, current_user, grant_scope):
@@ -2220,6 +2251,7 @@ async def upload_stream(
     - No public, no AI, no transcoding: the object is private_media and read
       through /storage/sign like any private upload.
     """
+    _sammlung_ziel(request, db, collection_id)  # #5611
     limit = settings.STREAM_MAX_FILE_SIZE
     filename = _resolve_upload_filename(filename, None, False)
     grant_scope = _check_upload_scope(grant_scope)
@@ -2480,6 +2512,7 @@ async def upload_chunk(
     what matters is that every index 0..total_chunks-1 has been seen exactly once.
     Returns {received, missing} while incomplete, and the storage object once done.
     """
+    _sammlung_ziel(request, db, collection_id)  # #5611
     grant_scope = _upload_scopes(request, db, current_user, grant_scope)  # #4969, 6924/I5
     asked_encrypted = encrypted
     if (not encrypted and upload_id not in _UPLOAD_CHUNKS
@@ -2869,9 +2902,13 @@ async def _check_ingest_upload(request: Request, db: Session) -> None:
     if row is None or row.route_profile not in (route_profiles.INGEST, route_profiles.PROJECT_UPLOADER,
                                                 route_profiles.YOUTUBE_UPLOADER, route_profiles.CLOUD_NODE,
                                                 route_profiles.KI_ABLAGE, route_profiles.PORTAL_DIENST,
-                                                route_profiles.RUNDGANG):
+                                                route_profiles.RUNDGANG, route_profiles.PDF_THEMES_SCHREIBER):
         return
-    if row.route_profile == route_profiles.RUNDGANG:
+    if row.route_profile == route_profiles.PDF_THEMES_SCHREIBER:
+        from storage import sammlungen
+        problem = route_profiles.pdf_themes_upload_problem(await request.form(), request.headers,
+                                                           sammlungen.schreibt(row.route_profile))
+    elif row.route_profile == route_profiles.RUNDGANG:
         problem = route_profiles.rundgang_upload_problem(await request.form(), request.headers)
     elif row.route_profile == route_profiles.PORTAL_DIENST:
         problem = route_profiles.portal_dienst_upload_problem(await request.form(), request.headers)
@@ -2895,6 +2932,13 @@ def _project_uploader_key(request: Request, db: Session):
     from storage import route_profiles
     row = _presented_tenant_key(request, db)
     return row if row is not None and row.route_profile == route_profiles.PROJECT_UPLOADER else None
+
+
+def _sammlung_ziel(request: Request, db: Session, collection_id: Optional[str]) -> None:
+    """#5611: writing into a reserved collection only with its writer key."""
+    from storage import sammlungen
+    row = _presented_tenant_key(request, db)
+    sammlungen.ziel_pruefen(collection_id, getattr(row, "route_profile", None))
 
 
 def _is_profile_account(current_user, row) -> bool:
@@ -2942,6 +2986,7 @@ async def upload_file(
     tenant_id: Optional[str] = Depends(get_tenant_id),
 ):
     await _check_ingest_upload(request, db)
+    _sammlung_ziel(request, db, collection_id)  # #5611
     grant_scope = _upload_scopes(request, db, current_user, grant_scope)  # #4969, 6924/I5
     if not encrypted and await _privat_pflicht(db, current_user, grant_scope, owner_email):
         # Projekt 39 N1: a private account's upload is always stored encrypted,
@@ -3456,6 +3501,7 @@ async def fetch_and_store_remote(
     api_key_header: str = Security(_APIKeyHeader(name="X-API-KEY", auto_error=True)),
     tenant_id: str = Depends(get_tenant_id),
 ):
+    _sammlung_ziel(request, db, payload.collection_id)  # #5611
     _fetch_scope = _upload_scopes(request, db, current_user, payload.grant_scope)  # #4969, 6924/I5
     if await _privat_pflicht(db, current_user, _fetch_scope, payload.owner_email):
         # Projekt 39 N1: /fetch stores what a remote server sends, unencrypted.
@@ -4359,6 +4405,23 @@ def object_level(obj) -> Optional[str]:
     return None if md.get("private_media") else level
 
 
+def _sammlung_leser(obj, current_user) -> bool:
+    """#5611: the machine account of a theme reader or writer key, reading an
+    object of its collection in its own tenant. Never an encrypted object."""
+    if current_user is None or obj is None or getattr(obj, "encrypted", False):
+        return False
+    if getattr(current_user, "_storage_on_behalf_of", False):
+        return False
+    email = (getattr(current_user, "email", "") or "").lower()
+    if not email.endswith("@api"):
+        return False
+    profile, _, tenant = email[: -len("@api")].partition(".")
+    from storage import sammlungen
+    collection = sammlungen.liest(profile)
+    return (collection is not None and tenant != "" and getattr(obj, "collection_id", None) == collection
+            and (getattr(obj, "tenant_id", None) or "").lower() == tenant)
+
+
 def _check_media_access(obj, current_user, db=None) -> None:
     """Deny anonymous and foreign access to non-public objects.
 
@@ -4385,6 +4448,8 @@ def _check_media_access(obj, current_user, db=None) -> None:
     if current_user is None:
         raise HTTPException(status_code=403, detail="Access denied")
     if getattr(obj, "owner_user_id", None) == getattr(current_user, "id", None):
+        return
+    if _sammlung_leser(obj, current_user):  # #5611
         return
     if _is_privileged_admin(current_user, db):
         return
@@ -4560,7 +4625,8 @@ def _check_presence_and_privacy(obj, current_user: Optional[User], db: Optional[
                     _is_admin = False
             except Exception:
                 _is_admin = False
-        _is_owner = current_user is not None and getattr(obj, "owner_user_id", None) == current_user.id
+        _is_owner = current_user is not None and (getattr(obj, "owner_user_id", None) == current_user.id
+                                                  or _sammlung_leser(obj, current_user))  # #5611
         # As long as this deployment still runs the HARDCODED default master key
         # (the retired config.py fallback, #1960), that key is publicly known — it ships
         # inside browser bundles — and it authenticates as system@api, the owner
@@ -6605,7 +6671,18 @@ def list_objects(
     # #3958: a key with a route profile lists what its machine account stored,
     # never the foreign public rows a grouping filter would otherwise add.
     presented = None if anonymous else _presented_tenant_key(request, db)
-    if presented is not None and presented.route_profile is not None:
+    from storage import sammlungen as _sammlungen
+    _themen = _sammlungen.liest(getattr(presented, "route_profile", None))
+    if presented is not None and _themen is not None:
+        # #5611: the theme reader and writer list their collection in their own
+        # tenant, whoever stored the rows, and nothing else.
+        if collection_id != _themen or link_id or collection_like or id is not None:
+            raise HTTPException(status_code=403, detail={
+                "error": f"this key lists only collection_id={_themen}", "code": "collection_required"})
+        q = q.filter(StorageObject.tenant_id == presented.tenant_id,
+                     StorageObject.collection_id == _themen,
+                     StorageObject.tombstoned_at.is_(None))
+    elif presented is not None and presented.route_profile is not None:
         q = q.filter(StorageObject.owner_user_id == current_user.id)
     elif anonymous:
         pass  # no ownership concept without a key — the public filter above rules
@@ -7273,6 +7350,8 @@ async def update_object_metadata(
         raise HTTPException(status_code=404, detail="Not found or forbidden")
 
     update_data = payload.dict(exclude_unset=True)
+    if "collection_id" in update_data:
+        _sammlung_ziel(request, db, update_data.get("collection_id"))  # #5611: no moving in
 
     # #2915: the safety verdict is set by the pipeline, not by the uploader.
     # Writing ai_safety_rating="safe" or a new safety_info lifted a 451
