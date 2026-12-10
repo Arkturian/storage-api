@@ -212,3 +212,45 @@ def test_public_video_keeps_its_plain_hls_url(env, monkeypatch):
     r = c.head(f"/storage/media/{ids['public']}")
     assert r.status_code == 200
     assert r.headers.get("x-hls-url") == f"https://h.example{_uri('public')}"
+
+
+def _replaced(S, original_public=True, original_tombstoned=False):
+    """A video replaced in place: the private replacement copy owns the HLS
+    directory by its key, the original carries the same hls_url."""
+    d = S()
+    copy = StorageObject(object_key=f"{_stem('replacement')}.mp4", original_filename="r.mp4", file_url="/u/r.mp4",
+                         mime_type="video/mp4", file_size_bytes=10, checksum="cr", owner_user_id=1,
+                         tenant_id="arkturian", context="video-replace", is_public=False, metadata_json={},
+                         transcoding_status="completed", hls_url=f"https://h.example{_uri('replacement')}")
+    orig = StorageObject(object_key="20261210_110000_original_ffffffff.mov", original_filename="o.mov",
+                         file_url="/u/o.mov", mime_type="video/quicktime", file_size_bytes=10, checksum="cr",
+                         owner_user_id=1, tenant_id="arkturian", context="t", is_public=original_public,
+                         metadata_json={}, transcoding_status="completed",
+                         tombstoned_at=datetime(2026, 12, 1) if original_tombstoned else None,
+                         hls_url=f"https://h.example{_uri('replacement')}")
+    d.add_all([copy, orig])
+    d.commit()
+    ids = (copy.id, orig.id)
+    d.close()
+    return ids
+
+
+def test_public_original_of_a_replaced_video_plays_the_copy_directory(env):
+    c, ids, S = env
+    copy_id, orig_id = _replaced(S)
+    assert _zugang(c, _uri("replacement")) == 200
+    assert _zugang(c, _uri("replacement", datei="720p_000.ts")) == 200
+
+
+def test_replaced_video_stays_closed_when_no_user_is_public(env):
+    c, ids, S = env
+    copy_id, orig_id = _replaced(S, original_public=False)
+    assert _zugang(c, _uri("replacement")) == 403
+    assert _zugang(c, _uri("replacement", tok=signing.sign_hls(orig_id))) == 200
+    assert _zugang(c, _uri("replacement", tok=signing.sign_hls(ids["not_public"]))) == 403
+
+
+def test_tombstoned_public_original_does_not_open_the_copy_directory(env):
+    c, ids, S = env
+    _replaced(S, original_tombstoned=True)
+    assert _zugang(c, _uri("replacement")) == 403

@@ -13,11 +13,11 @@ for every .m3u8/.ts request (`auth_request`) and serves only on 200:
 
 The token sits in the path (`…/hs/<token>/media/<tenant>/<dir>/…`, see
 signing.sign_hls), so relative references inside the playlists inherit it.
-Which directory belongs to which object: `<dir>` is the stem of its
-object_key, or `<stem>_transcoded` (transcoding_helper). Measured unique per
-tenant (10.12.2026, 0 duplicates). The mapping directory → id never changes
-and is cached briefly; the object itself is read on every request, so making
-a video private takes effect at once.
+Which objects use a directory: the one whose object_key stem is `<dir>` or
+`<dir>` minus `_transcoded` (transcoding_helper; unique per tenant, measured
+10.12.2026), plus any whose hls_url points at it (video replace). The mapping
+is cached briefly; the objects themselves are read on every request, so
+making a video private takes effect at once.
 
 Output side: url_fuer() turns the stored hls_url into the signed form for
 private objects, behind the HLS_SIGNIERT switch (off until the instance's
@@ -35,7 +35,6 @@ from typing import Optional, Tuple
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import Response
-from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from database import get_db
@@ -72,7 +71,12 @@ def _tenant_of(obj) -> str:
     return obj.tenant_id or md.get("tenant_id") or "arkturian"
 
 
-def _objekt_id(db: Session, tenant: str, verzeichnis: str) -> Optional[int]:
+def _objekt_ids(db: Session, tenant: str, verzeichnis: str) -> Tuple[int, ...]:
+    """Every object that uses this HLS directory: the one whose object_key stem
+    names it, and every one whose hls_url points at it. A video replaced
+    in place (video-replace-<id>) hands its HLS to the original: the public
+    original then plays the replacement copy's directory (102893/102943, the
+    only such case at the Kern on 10.12.2026)."""
     key = (tenant, verzeichnis)
     now = time.monotonic()
     with _cache_lock:
@@ -82,22 +86,31 @@ def _objekt_id(db: Session, tenant: str, verzeichnis: str) -> Optional[int]:
     stems = {verzeichnis}
     if verzeichnis.endswith(_SUFFIX) and len(verzeichnis) > len(_SUFFIX):
         stems.add(verzeichnis[: -len(_SUFFIX)])
-    found = []
+    ids = set()
     for stem in stems:
-        prefix = stem + "."
         rows = (db.query(StorageObject)
-                .filter(func.substr(StorageObject.object_key, 1, len(prefix)) == prefix)
+                .filter(StorageObject.object_key.startswith(stem + ".", autoescape=True))
                 .all())
-        found += [o for o in rows if Path(o.object_key).stem == stem and _tenant_of(o) == tenant]
-    # Two objects for one directory would be a broken store: refuse rather than guess.
-    oid = found[0].id if len(found) == 1 else None
-    if len(found) > 1:
-        logger.warning("hls-zugang: %d objects for one directory (tenant %s)", len(found), tenant)
-    with _cache_lock:
-        if len(_cache) > 5000:
-            _cache.clear()
-        _cache[key] = (oid, now + _CACHE_SEKUNDEN)
-    return oid
+        ids |= {o.id for o in rows if Path(o.object_key).stem == stem and _tenant_of(o) == tenant}
+    suffix = f"/media/{tenant}/{verzeichnis}/master.m3u8"
+    ids |= {o.id for o in db.query(StorageObject.id)
+            .filter(StorageObject.hls_url.endswith(suffix, autoescape=True))}
+    result = tuple(sorted(ids))
+    if result:   # a directory still being transcoded must not stay "unknown" for a minute
+        with _cache_lock:
+            if len(_cache) > 5000:
+                _cache.clear()
+            _cache[key] = (result, now + _CACHE_SEKUNDEN)
+    return result
+
+
+def _bedienbar(obj) -> bool:
+    """Same gate as every read path (_check_presence_and_privacy): tombstoned,
+    expired and abuse-blocked objects are not served, signed or not; an
+    encrypted object never has a plaintext HLS."""
+    from storage.routes import _ist_abgelaufen
+    return not (obj.tombstoned_at is not None or _ist_abgelaufen(obj)
+                or getattr(obj, "abuse_status", None) == "hit" or getattr(obj, "encrypted", False))
 
 
 def entscheiden(db: Session, uri: str, now: Optional[float] = None) -> Tuple[int, str]:
@@ -105,28 +118,26 @@ def entscheiden(db: Session, uri: str, now: Optional[float] = None) -> Tuple[int
     m = PFAD_RE.search(uri or "")
     if not m or ".." in uri or "%" in uri:
         return 403, "pfad"
-    oid = _objekt_id(db, m["tenant"], m["dir"])
-    obj = db.query(StorageObject).filter(StorageObject.id == oid).first() if oid is not None else None
-    if obj is None:
+    ids = _objekt_ids(db, m["tenant"], m["dir"])
+    objs = db.query(StorageObject).filter(StorageObject.id.in_(ids)).all() if ids else []
+    if not objs:
         return 403, "unbekannt"
-    # Same gate as every read path (_check_presence_and_privacy): tombstoned,
-    # expired and abuse-blocked objects are not served, signed or not.
-    from storage.routes import _ist_abgelaufen
-    if obj.tombstoned_at is not None or _ist_abgelaufen(obj) or getattr(obj, "abuse_status", None) == "hit":
+    live = [o for o in objs if _bedienbar(o)]
+    if not live:
         return 403, "gesperrt"
-    if getattr(obj, "encrypted", False):
-        return 403, "verschluesselt"
     tok = m["tok"]
     if tok is not None:
         v = signing.verify_hls(tok, now=now)
-        if v is None or v["id"] != obj.id:
+        if v is None or v["id"] not in {o.id for o in live}:
             return 403, "signatur"
         if v["s"] and link_sitzung.beendet(db, v["s"], now=now):
             return 403, "sitzung"
         return 200, "signiert"
-    if ist_privat(obj):
-        return 403, "privat"
-    return 200, "oeffentlich"
+    # Unsigned: open as soon as one user of the directory is plainly public —
+    # it publishes these bytes anyway.
+    if any(not ist_privat(o) for o in live):
+        return 200, "oeffentlich"
+    return 403, "privat"
 
 
 def url_fuer(obj, url: Optional[str], sitzung: Optional[str] = None,
