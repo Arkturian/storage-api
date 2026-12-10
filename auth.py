@@ -249,10 +249,10 @@ def verify_api_key(api_key: str, db: Session) -> Optional[User]:
 _ON_BEHALF_FLAG = "_storage_on_behalf_of"
 
 
-def _key_is_service(api_key: str, db: Session) -> bool:
-    """True only for a tenant key explicitly marked is_service."""
+def _service_key_row(api_key: str, db: Session):
+    """The active tenant key row when it is explicitly marked is_service, else None."""
     if not api_key:
-        return False
+        return None
     try:
         from models import TenantAPIKey
         row = (
@@ -260,9 +260,14 @@ def _key_is_service(api_key: str, db: Session) -> bool:
             .filter(TenantAPIKey.api_key == api_key, TenantAPIKey.is_active.is_(True))
             .one_or_none()
         )
-        return bool(row and getattr(row, "is_service", False))
     except Exception:
-        return False
+        return None
+    return row if row is not None and getattr(row, "is_service", False) else None
+
+
+def _key_is_service(api_key: str, db: Session) -> bool:
+    """True only for a tenant key explicitly marked is_service."""
+    return _service_key_row(api_key, db) is not None
 
 
 def resolve_on_behalf_of(api_key: Optional[str], on_behalf: Optional[str], db: Session) -> Optional[User]:
@@ -275,7 +280,8 @@ def resolve_on_behalf_of(api_key: Optional[str], on_behalf: Optional[str], db: S
     value = on_behalf.strip()
     if not value:
         return None
-    if not _key_is_service(api_key, db):
+    key_row = _service_key_row(api_key, db)
+    if key_row is None:
         raise HTTPException(
             status_code=403,
             detail={"error": "X-On-Behalf-Of requires a service key", "code": "not_a_service_key"},
@@ -303,10 +309,17 @@ def resolve_on_behalf_of(api_key: Optional[str], on_behalf: Optional[str], db: S
     # The acting user must not inherit admin powers from the service key, and an
     # admin principal must not be impersonated into admin-wide operations either.
     setattr(user, _ON_BEHALF_FLAG, True)
-    logger.warning(
-        "on-behalf-of: service_key=%s… acting_as=%s (user_id=%s)",
-        (api_key or "")[:6], user.email, user.id,
-    )
+    # #5905: the key counts as used (service_keys.py list shows it), and the
+    # log names the key by fingerprint and the person by id only: no part of
+    # a secret and no e-mail address in the journal.
+    try:
+        key_row.last_used_at = datetime.utcnow()
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        logger.warning("on-behalf-of: last_used_at not stored (%s)", type(exc).__name__)
+    from storage.service_keys import fingerprint
+    logger.info("on-behalf-of: key fp=%s acting_as user_id=%s", fingerprint(api_key), user.id)
     return user
 
 
