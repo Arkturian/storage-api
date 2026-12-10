@@ -121,10 +121,10 @@ SHARE_PREFIXES = ("share:", "share-ro:")
 
 
 def _not_a_share(MediaGrant):
-    """SQL criterion: a grant that does not come from a share."""
-    from sqlalchemy import and_, or_
-    return or_(MediaGrant.granted_via.is_(None),
-               and_(*[~MediaGrant.granted_via.like(p + "%") for p in SHARE_PREFIXES]))
+    """SQL criterion: a grant that does not come from a share. Also the bare
+    "share" of shares from before the prefixes (one row at the Kern, 30.10.)."""
+    from sqlalchemy import or_
+    return or_(MediaGrant.granted_via.is_(None), ~MediaGrant.granted_via.like("share%"))
 
 
 def allowed(obj, db, *, tenant: bool = True, shares: bool = True) -> bool:

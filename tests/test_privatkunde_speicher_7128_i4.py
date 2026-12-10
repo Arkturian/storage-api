@@ -49,6 +49,9 @@ ROWS = {
     "a_pub": (A, True, False, [("cloud-session:AssistA", "upload")]),
     "op_priv": (None, False, True, [("cloud-session:OpOwner", "upload"),
                                     ("cloud-session:OpAgent", "share:cloud-session:OpOwner")]),
+    # a share from before the prefixes (granted_via exactly "share", 30.10.)
+    "op_old_share": (None, False, True, [("cloud-session:OpOwner", "upload"),
+                                         ("cloud-session:OpAgent", "share")]),
 }
 
 
@@ -232,3 +235,11 @@ def test_chunk_with_the_same_scope_still_completes(privat_env):
     r = privat_env.c.post("/storage/upload-chunk", headers=h, content=body[half:], params={**params, "index": 1})
     assert r.status_code == 200, r.text
     assert r.json()["encrypted"] is True
+
+
+def test_old_unprefixed_share_opens_reads_only(env):
+    c, S, ids = env
+    oid = ids["op_old_share"]
+    assert c.get(f"/storage/objects/{oid}", headers=agent("OpAgent", OP)).status_code == 200
+    assert c.delete(f"/storage/objects/{oid}", headers=agent("OpAgent", OP)).status_code == 404
+    assert exists(S, oid)
