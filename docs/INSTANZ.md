@@ -589,13 +589,9 @@ nginx liefert Playlists und Segmente (`.m3u8`, `.ts`) direkt aus dem Upload-Verz
 - **Zwischenspeicher:** Die Zuordnung Verzeichnis → Nummern wird 60 s zwischengespeichert, nur wenn sie etwas findet. Die Objekte selbst werden bei jedem Abruf gelesen. Wird ein Video privat, gilt das sofort. Eine ungecachte Zuordnung kostet am Kern etwa 33 ms je Abfrage.
 - **Log:** `/hs/<token>/` wird im Zugriffslog geschwärzt (`/etc/nginx/conf.d/00-token-redact.conf`, Variablen `$request_redacted_hs`/`$referer_redacted_hs`).
 
-**Konfiguration:**
+**Konfiguration:** keine eigene. `STORAGE_SIGN_SECRETS` und `STORAGE_SIGN_ACTIVE_KID` wie bei `/storage/sign`. Ohne sie bekommt ein privates Objekt gar keine HLS-Adresse, nie die dauerhafte unsignierte (#3029). Der Übergangsschalter `HLS_SIGNIERT` aus 513e164 ist seit #6139 wieder weg.
 
-- `HLS_SIGNIERT` (dienstlokal, systemd-Drop-in `systemd/storage-api.service.d/90-hls-signiert-6125.conf`).
-  - Er steuert nur die Ausgabe der signierten Adresse. Anschalten erst, wenn nginx die Locations unten hat.
-  - Solange er aus ist, bekommt ein signierter Lesezugriff auf ein privates Video keinen `X-HLS-URL` (#3029). Inhaber und Admins bekommen dann die unsignierte Adresse, die nginx mit `auth_request` für private Videos ablehnt.
-  - Ablauf: Der Schalter fällt weg, sobald alle Instanzen ihn an haben (Folge-Issue).
-- `STORAGE_SIGN_SECRETS`, `STORAGE_SIGN_ACTIVE_KID`: wie bei `/storage/sign`. Ohne sie gibt es keine signierte Adresse.
+**Wer HLS ausliefert:** storage-api selbst liefert keine HLS-Dateien aus, das tut nur nginx per `alias`. Die Kundeninstanzen haben keine HLS-Location: Dort gibt es keinen Stream, weder öffentlich noch privat (Cloud-release, gemessen 10.12.2026 an allen sieben). **Wer nginx eine HLS-Location gibt, muss die Bausteine unten mitnehmen.** Sonst ist jedes private Video offen.
 
 **nginx (Kern: `sites-available/storage-api` und `vod-arkserver`; Kunden: dieselben Bausteine im Kundenlauf):**
 
@@ -628,7 +624,7 @@ Auf dem vod-Host heißt der signierte Weg `/hs/<token>/media/…` ohne `/uploads
 - `tests/test_hls_privat_6125.py`: öffentlich offen; privat ohne Signatur 403; mit eigener Signatur 200; fremde, abgelaufene oder gefälschte Signatur 403; eine Lese-Signatur zählt nicht; beendete Sitzung 403; gelöscht, verschlüsselt, unbekannt und `..` 403; privat schalten wirkt sofort; signierter HEAD gibt eine signierte Adresse, die durchkommt.
 - Live: `master.m3u8` eines privaten Videos ohne Signatur 403, über `X-HLS-URL` eines signierten HEAD 200; ein öffentliches Video unverändert 200.
 
-**Rückweg:** Drop-in entfernen, `daemon-reload`, Neustart. Die nginx-Dateien aus der Sicherung zurück, `nginx -t`, reload. Code: Revert. Daten ändern sich nicht.
+**Rückweg:** Code: Revert bzw. Release zurück. nginx am Kern: die Dateien aus der Sicherung (`~/probes/hls-6125/nginx-vorher-*`) zurück, `nginx -t`, reload. Daten ändern sich nicht.
 
 **Grenze:** Wer eine signierte Adresse hat, kann sie 4 h nutzen und weitergeben, wie einen signierten Link. Eine Adresse an einer Sitzung endet mit ihr.
 

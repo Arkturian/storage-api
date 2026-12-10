@@ -3,8 +3,8 @@
 nginx asks GET /storage/hls-zugang (auth_request) for every .m3u8/.ts and
 serves only on 200. Before, nginx served every HLS directory unchecked, and
 the endpoint did not exist. Public videos stay unsigned. A signed read of a
-private video gets a signed X-HLS-URL (4 h) while HLS_SIGNIERT is on, and no
-header while it is off (#3029). Real REST path through main.app.
+private video gets a signed X-HLS-URL (4 h), never the lasting unsigned path
+(#3029). Real REST path through main.app.
 """
 import json
 import re
@@ -56,7 +56,6 @@ def env(tmp_path, monkeypatch):
     (tmp_path / "up" / "media").mkdir(parents=True)
     monkeypatch.setenv("STORAGE_SIGN_SECRETS", json.dumps({"k1": "s" * 40}))
     monkeypatch.setenv("STORAGE_SIGN_ACTIVE_KID", "k1")
-    monkeypatch.delenv("HLS_SIGNIERT", raising=False)
     # main imports storage.hls_zugang (#6125); on the old commit it is absent.
     if "storage.hls_zugang" in sys.modules:
         sys.modules["storage.hls_zugang"]._cache.clear()
@@ -186,9 +185,8 @@ def _signed_head(c, oid, sitzung=None):
     return c.head(f"/storage/media/{oid}?{q}")
 
 
-def test_signed_head_of_private_video_gives_signed_hls_url_when_switched_on(env, monkeypatch):
+def test_signed_head_of_private_video_gives_signed_hls_url(env):
     c, ids, _ = env
-    monkeypatch.setenv("HLS_SIGNIERT", "1")
     r = _signed_head(c, ids["not_public"], sitzung=SESSION)
     assert r.status_code == 200
     url = r.headers.get("x-hls-url")
@@ -199,16 +197,20 @@ def test_signed_head_of_private_video_gives_signed_hls_url_when_switched_on(env,
     assert path.split("/hs/")[1].split("/")[0].endswith("." + SESSION)
 
 
-def test_signed_head_of_private_video_has_no_hls_url_when_switched_off(env):
-    c, ids, _ = env
-    r = _signed_head(c, ids["not_public"])
-    assert r.status_code == 200
-    assert "x-hls-url" not in r.headers
+def test_private_video_never_gets_the_unsigned_path_without_signing_keys(env, monkeypatch):
+    c, ids, S = env
+    from storage import hls_zugang
+    monkeypatch.delenv("STORAGE_SIGN_ACTIVE_KID")
+    d = S()
+    obj = d.query(StorageObject).filter(StorageObject.id == ids["not_public"]).first()
+    assert hls_zugang.url_fuer(obj, obj.hls_url) is None
+    pub = d.query(StorageObject).filter(StorageObject.id == ids["public"]).first()
+    assert hls_zugang.url_fuer(pub, pub.hls_url) == pub.hls_url
+    d.close()
 
 
-def test_public_video_keeps_its_plain_hls_url(env, monkeypatch):
+def test_public_video_keeps_its_plain_hls_url(env):
     c, ids, _ = env
-    monkeypatch.setenv("HLS_SIGNIERT", "1")
     r = c.head(f"/storage/media/{ids['public']}")
     assert r.status_code == 200
     assert r.headers.get("x-hls-url") == f"https://h.example{_uri('public')}"

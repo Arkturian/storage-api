@@ -114,11 +114,10 @@ def test_kg_searches_use_row_visible():
 
 
 def test_hls_header_suppressed_on_signed_private():
-    assert "not (_signed and _hls_private)" in SRC
-    # #6125: same guard, now with a signed HLS path when HLS_SIGNIERT is on;
-    # behaviour on the real HEAD path: tests/test_hls_privat_6125.py.
-    assert "_hls_priv = not obj.is_public or _md_priv.get(\"private_media\")" in MAIN
-    assert "elif not (_head_signed and _hls_priv):" in MAIN
+    # #6125: the lasting unsigned path never goes out for a private object;
+    # it gets the signed one (behaviour on the real paths: test_hls_privat_6125).
+    assert "_hls_zugang.url_fuer(obj, obj.hls_url, sitzung=s if _signed else None)" in SRC
+    assert "_hls_zugang.url_fuer(obj, obj.hls_url, sitzung=_s if _head_signed else None)" in MAIN
 
 
 def test_head_checks_tombstone_and_expiry():

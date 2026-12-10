@@ -5100,21 +5100,11 @@ def get_media_variant(
         _media_extra_headers["X-Mime-Type"] = obj.mime_type
     if obj.transcoding_status:
         _media_extra_headers["X-Transcoding-Status"] = obj.transcoding_status
-    # A signed link is short-lived; the HLS path is a permanent, unsigned
-    # capability. Handing it out on a signed read of a private object turned
-    # a 5-minute link into lasting access (#3029). Until #3006 signs HLS, the
-    # header is only for public objects or callers that have their own right.
-    _hls_private = (not obj.is_public) or bool((obj.metadata_json or {}).get("private_media")
-                                               if isinstance(obj.metadata_json, dict) else False)
-    # #6125: with HLS_SIGNIERT on, a private object gets the signed HLS path
-    # (4 h, bound to the link's session) — owner, grant or signed link alike.
+    # #6125: a private object gets the signed HLS path (4 h, bound to the
+    # link's session) — owner, grant or signed link alike; never the lasting
+    # unsigned one (#3029).
     if obj.hls_url and obj.transcoding_status == "completed":
-        if _hls_private and _hls_zugang.eingeschaltet():
-            _hls_x = _hls_zugang.url_fuer(obj, obj.hls_url, sitzung=s if _signed else None)
-        elif not (_signed and _hls_private):
-            _hls_x = obj.hls_url
-        else:
-            _hls_x = None
+        _hls_x = _hls_zugang.url_fuer(obj, obj.hls_url, sitzung=s if _signed else None)
         if _hls_x:
             _media_extra_headers["X-HLS-URL"] = _hls_x
 
@@ -6562,7 +6552,7 @@ def get_object_metadata(
         except Exception:
             pass
 
-    # #6125: private objects get the signed HLS path (switch HLS_SIGNIERT).
+    # #6125: private objects get the signed HLS path.
     response_obj.hls_url = _hls_zugang.url_fuer(obj, response_obj.hls_url)
 
     if getattr(obj, "encrypted", False):
@@ -6894,7 +6884,7 @@ def list_objects(
                 # Never let a single file's probing break the list
                 pass
 
-        # #6125: private objects get the signed HLS path (switch HLS_SIGNIERT).
+        # #6125: private objects get the signed HLS path.
         response_obj.hls_url = _hls_zugang.url_fuer(storage_obj, response_obj.hls_url)
         response_items.append(response_obj)
 

@@ -20,8 +20,10 @@ is cached briefly; the objects themselves are read on every request, so
 making a video private takes effect at once.
 
 Output side: url_fuer() turns the stored hls_url into the signed form for
-private objects, behind the HLS_SIGNIERT switch (off until the instance's
-nginx has the signed location; see docs/INSTANZ.md).
+private objects. storage-api itself never serves HLS files; an instance
+without an nginx HLS location (the customer instances, 10.12.2026) serves no
+stream at all, signed or not. An nginx that serves HLS must carry the
+auth_request blocks from docs/INSTANZ.md.
 """
 from __future__ import annotations
 
@@ -54,12 +56,6 @@ _SUFFIX = "_transcoded"
 _CACHE_SEKUNDEN = 60
 _cache: dict = {}
 _cache_lock = threading.Lock()
-
-
-def eingeschaltet() -> bool:
-    """HLS_SIGNIERT: hand out signed HLS paths for private objects. Only on
-    where nginx has the signed location (#6125); ends with the customer rollout."""
-    return os.getenv("HLS_SIGNIERT", "").strip().lower() in ("1", "true", "yes", "on")
 
 
 def ist_privat(obj) -> bool:
@@ -142,13 +138,16 @@ def entscheiden(db: Session, uri: str, now: Optional[float] = None) -> Tuple[int
 
 def url_fuer(obj, url: Optional[str], sitzung: Optional[str] = None,
              now: Optional[float] = None) -> Optional[str]:
-    """The HLS URL to hand out for obj: unchanged for public objects and while
-    the switch is off; for private ones the signed path, or None if the stored
-    URL has no recognisable /media/<tenant>/<dir>/master.m3u8 tail."""
+    """The HLS URL to hand out for obj: unchanged for public objects; for
+    private ones the signed path, or None if signing is not configured or the
+    stored URL has no recognisable /media/<tenant>/<dir>/master.m3u8 tail —
+    never the lasting unsigned path (#3029)."""
     if not url:
         return url
-    if not ist_privat(obj) or not eingeschaltet() or not signing.is_configured():
+    if not ist_privat(obj):
         return url
+    if not signing.is_configured():
+        return None
     m = re.search(r"/media/[^/]+/[^/]+/master\.m3u8$", url)
     if not m:
         return None

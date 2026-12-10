@@ -514,17 +514,11 @@ async def storage_media_head_headers(request: Request, call_next):
                 headers["X-Mime-Type"] = obj.mime_type
             if obj.transcoding_status:
                 headers["X-Transcoding-Status"] = obj.transcoding_status
-            # #3029: no permanent HLS capability on a signed read of a private object.
-            # #6125: with HLS_SIGNIERT on, such a read gets the signed HLS path instead.
+            # #3029: no permanent HLS capability on a signed read of a private object;
+            # #6125: such a read gets the signed HLS path (4 h) instead.
             if obj.hls_url and obj.transcoding_status == "completed":
                 from storage import hls_zugang as _hls_zugang
-                _hls_priv = not obj.is_public or _md_priv.get("private_media")
-                if _hls_priv and _hls_zugang.eingeschaltet():
-                    _hls_x = _hls_zugang.url_fuer(obj, obj.hls_url, sitzung=_s if _head_signed else None)
-                elif not (_head_signed and _hls_priv):
-                    _hls_x = obj.hls_url
-                else:
-                    _hls_x = None
+                _hls_x = _hls_zugang.url_fuer(obj, obj.hls_url, sitzung=_s if _head_signed else None)
                 if _hls_x:
                     headers["X-HLS-URL"] = _hls_x
             if obj.file_size_bytes:
