@@ -122,3 +122,53 @@ def verify(object_id: int, exp: Optional[int], kid: Optional[str], sig: Optional
     if int(exp) > t + MAX_TTL_SECONDS + _SKEW_SECONDS:
         return False
     return hmac.compare_digest(_mac(secret, object_id, int(exp), kid, sitzung), str(sig))
+
+
+# --- HLS (#6125) -------------------------------------------------------------
+# A private video's HLS directory is opened by a token in the PATH, not in the
+# query: the playlists reference variants and segments relatively, so every
+# follow-up request inherits the token without rewriting a playlist. nginx asks
+# storage/hls_zugang.py per request (auth_request). The MAC covers
+# "hls:<id>:<exp>:<kid>[:<s>]" — the prefix keeps it apart from read links
+# ("<id>:…"), so neither can be replayed as the other.
+HLS_TTL_SECONDS = 4 * 3600   # a long video must not stop half-way
+HLS_TOKEN_RE = re.compile(
+    r"^(?P<id>\d{1,12})\.(?P<exp>\d{1,12})\.(?P<kid>[A-Za-z0-9_-]{1,32})\.(?P<sig>[0-9a-f]{64})"
+    r"(?:\.(?P<s>[A-Za-z0-9_-]{16,64}))?$")
+
+
+def _mac_hls(secret: str, object_id: int, exp: int, kid: str, sitzung: Optional[str]) -> str:
+    msg = f"hls:{int(object_id)}:{int(exp)}:{kid}"
+    if sitzung is not None:
+        msg += f":{sitzung}"
+    return hmac.new(secret.encode(), msg.encode(), hashlib.sha256).hexdigest()
+
+
+def sign_hls(object_id: int, now: Optional[float] = None, sitzung: Optional[str] = None) -> str:
+    """Path token "<id>.<exp>.<kid>.<sig>[.<s>]" for one object's HLS directory."""
+    kid = active_kid()
+    if kid is None:
+        raise RuntimeError("signing not configured")
+    if sitzung is not None and not valid_sitzung(sitzung):
+        raise ValueError("invalid session handle")
+    exp = int(now if now is not None else time.time()) + HLS_TTL_SECONDS
+    tok = f"{int(object_id)}.{exp}.{kid}.{_mac_hls(_secrets()[kid], object_id, exp, kid, sitzung)}"
+    return tok + (f".{sitzung}" if sitzung is not None else "")
+
+
+def verify_hls(token: str, now: Optional[float] = None) -> Optional[Dict[str, object]]:
+    """{id, s} for a valid, unexpired token, else None. Whether the session is
+    still open and whether the id owns the directory are the caller's checks."""
+    m = HLS_TOKEN_RE.match(token or "")
+    if not m:
+        return None
+    secret = _secrets().get(m["kid"])
+    if secret is None:
+        return None
+    t = int(now if now is not None else time.time())
+    exp = int(m["exp"])
+    if exp < t or exp > t + HLS_TTL_SECONDS + _SKEW_SECONDS:
+        return None
+    if not hmac.compare_digest(_mac_hls(secret, int(m["id"]), exp, m["kid"], m["s"]), m["sig"]):
+        return None
+    return {"id": int(m["id"]), "s": m["s"]}

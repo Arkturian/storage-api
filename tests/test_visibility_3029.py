@@ -115,7 +115,10 @@ def test_kg_searches_use_row_visible():
 
 def test_hls_header_suppressed_on_signed_private():
     assert "not (_signed and _hls_private)" in SRC
-    assert "_head_signed and (not obj.is_public or _md_priv.get(\"private_media\"))" in MAIN
+    # #6125: same guard, now with a signed HLS path when HLS_SIGNIERT is on;
+    # behaviour on the real HEAD path: tests/test_hls_privat_6125.py.
+    assert "_hls_priv = not obj.is_public or _md_priv.get(\"private_media\")" in MAIN
+    assert "elif not (_head_signed and _hls_priv):" in MAIN
 
 
 def test_head_checks_tombstone_and_expiry():

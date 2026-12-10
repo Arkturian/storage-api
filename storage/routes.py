@@ -698,6 +698,7 @@ def build_hls_url(tenant_id: str, basename: str) -> str:
 
 
 from storage import grant_restrict as _grant_restrict  # noqa: E402
+from storage import hls_zugang as _hls_zugang  # noqa: E402  #6125
 from storage import origin_tenant as _origin_tenant  # noqa: E402
 from storage import tenant_wall as _tenant_wall  # noqa: E402
 from storage import ki_recht as _ki_recht  # noqa: E402  #4763
@@ -3932,7 +3933,7 @@ def get_asset_variant_references(
             hls_dir_path = path.parent / basename
             master = hls_dir_path / "master.m3u8"
             if master.exists():
-                hls_url = build_hls_url(obj.tenant_id or tenant_id, basename)
+                hls_url = _hls_zugang.url_fuer(obj, build_hls_url(obj.tenant_id or tenant_id, basename))  # #6125
         except Exception:
             pass
 
@@ -4086,7 +4087,7 @@ def get_asset_variant_references_batch(
             hls_dir_path = path.parent / basename
             master = hls_dir_path / "master.m3u8"
             if master.exists():
-                hls_url = build_hls_url(obj.tenant_id or tenant_id, basename)
+                hls_url = _hls_zugang.url_fuer(obj, build_hls_url(obj.tenant_id or tenant_id, basename))  # #6125
         except Exception:
             pass
 
@@ -5105,8 +5106,17 @@ def get_media_variant(
     # header is only for public objects or callers that have their own right.
     _hls_private = (not obj.is_public) or bool((obj.metadata_json or {}).get("private_media")
                                                if isinstance(obj.metadata_json, dict) else False)
-    if obj.hls_url and obj.transcoding_status == "completed" and not (_signed and _hls_private):
-        _media_extra_headers["X-HLS-URL"] = obj.hls_url
+    # #6125: with HLS_SIGNIERT on, a private object gets the signed HLS path
+    # (4 h, bound to the link's session) — owner, grant or signed link alike.
+    if obj.hls_url and obj.transcoding_status == "completed":
+        if _hls_private and _hls_zugang.eingeschaltet():
+            _hls_x = _hls_zugang.url_fuer(obj, obj.hls_url, sitzung=s if _signed else None)
+        elif not (_signed and _hls_private):
+            _hls_x = obj.hls_url
+        else:
+            _hls_x = None
+        if _hls_x:
+            _media_extra_headers["X-HLS-URL"] = _hls_x
 
 
     # Resolve file path (handles both local and external URIs)
@@ -6552,6 +6562,9 @@ def get_object_metadata(
         except Exception:
             pass
 
+    # #6125: private objects get the signed HLS path (switch HLS_SIGNIERT).
+    response_obj.hls_url = _hls_zugang.url_fuer(obj, response_obj.hls_url)
+
     if getattr(obj, "encrypted", False):
         response_obj.thumbnail_url = None
         response_obj.webview_url = None
@@ -6881,6 +6894,8 @@ def list_objects(
                 # Never let a single file's probing break the list
                 pass
 
+        # #6125: private objects get the signed HLS path (switch HLS_SIGNIERT).
+        response_obj.hls_url = _hls_zugang.url_fuer(storage_obj, response_obj.hls_url)
         response_items.append(response_obj)
 
     # Post-query filter: has_hls (checked after URL building since HLS is filesystem-based)

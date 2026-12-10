@@ -515,10 +515,18 @@ async def storage_media_head_headers(request: Request, call_next):
             if obj.transcoding_status:
                 headers["X-Transcoding-Status"] = obj.transcoding_status
             # #3029: no permanent HLS capability on a signed read of a private object.
-            if obj.hls_url and obj.transcoding_status == "completed" and not (
-                _head_signed and (not obj.is_public or _md_priv.get("private_media"))
-            ):
-                headers["X-HLS-URL"] = obj.hls_url
+            # #6125: with HLS_SIGNIERT on, such a read gets the signed HLS path instead.
+            if obj.hls_url and obj.transcoding_status == "completed":
+                from storage import hls_zugang as _hls_zugang
+                _hls_priv = not obj.is_public or _md_priv.get("private_media")
+                if _hls_priv and _hls_zugang.eingeschaltet():
+                    _hls_x = _hls_zugang.url_fuer(obj, obj.hls_url, sitzung=_s if _head_signed else None)
+                elif not (_head_signed and _hls_priv):
+                    _hls_x = obj.hls_url
+                else:
+                    _hls_x = None
+                if _hls_x:
+                    headers["X-HLS-URL"] = _hls_x
             if obj.file_size_bytes:
                 headers["Content-Length"] = str(obj.file_size_bytes)
             headers.setdefault("Cache-Control", _head_cache)
@@ -537,6 +545,8 @@ from storage import share_links as _share_links  # noqa: E402  #3329
 app.include_router(_share_links.router, prefix="/storage", tags=["Storage"])
 from storage import abuse_review as _abuse_review  # noqa: E402  #3346
 app.include_router(_abuse_review.router, prefix="/storage", tags=["Storage"])
+from storage import hls_zugang as _hls_zugang_mod  # noqa: E402  #6125
+app.include_router(_hls_zugang_mod.router, prefix="/storage", tags=["Storage"])
 # Include tenant routes (router already has '/tenants' prefix)
 app.include_router(tenant_routes.router, tags=["Tenancy"])
 app.include_router(admin_routes.router, prefix="/admin", tags=["Admin"])

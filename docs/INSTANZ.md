@@ -573,6 +573,64 @@ Die PDF-Themes einer Instanz liegen in der Collection `pdf-themes` (#5605, Entsc
 
 **Rückweg:** Revert, nur Code. Ein alter Stand kennt die Profile nicht, solche Schlüssel dürfen dort nichts; die Collection ist dann wieder offen wie jede andere.
 
+## HLS privater Videos nur signiert (#6125)
+
+nginx liefert Playlists und Segmente (`.m3u8`, `.ts`) direkt aus dem Upload-Verzeichnis. Bis #6125 prüfte es dabei nichts. Wer die HLS-Adresse eines privaten Videos kannte, spielte es ohne Anmeldung und ohne Ablauf ab. Jetzt fragt nginx vor jedem HLS-Abruf storage-api (`auth_request` auf `GET /storage/hls-zugang`, Code `storage/hls_zugang.py`) und liefert nur bei 200:
+
+| Verzeichnis gehört zu | ohne Signatur | mit Signatur dieses Objekts |
+|---|---|---|
+| öffentlichem Objekt | 200 | 200 |
+| privatem Objekt (`is_public=0` oder `private_media`) | 403 | 200, solange gültig und die Sitzung des Links offen ist |
+| gelöschtem, abgelaufenem, gesperrtem (`abuse_status=hit`) oder verschlüsseltem Objekt, oder keinem | 403 | 403 |
+
+- **Signierte Adresse:** `{VOD_BASE_URL}/hs/<id>.<exp>.<kid>.<sig>[.<s>]/media/<tenant>/<verzeichnis>/master.m3u8`. Die MAC ist HMAC-SHA256 über `hls:<id>:<exp>:<kid>[:<s>]`, mit den Schlüsseln von `/storage/sign` (`STORAGE_SIGN_SECRETS`). Sie gilt 4 h. Die Playlists verweisen relativ, Varianten und Segmente erben den Pfad.
+- **Wer sie bekommt:** Für private Objekte geben `X-HLS-URL` (GET/HEAD `/storage/media/{id}`, auch mit signiertem Link), `hls_url` in `GET /storage/objects/{id}` und `/storage/list` sowie `video.hls` in den Refs die signierte Adresse aus. Ein signierter Link mit Sitzung (`s`) gibt sie an diese Sitzung gebunden weiter. Öffentliche Objekte behalten ihre Adresse.
+- **Zuordnung:** Das Verzeichnis ist der Stamm des `object_key` bzw. `<Stamm>_transcoded`, im selben Mandanten. Die Zuordnung Verzeichnis → Nummer wird 60 s zwischengespeichert, das Objekt selbst bei jedem Abruf gelesen. Wird ein Video privat, gilt das sofort.
+- **Log:** `/hs/<token>/` wird im Zugriffslog geschwärzt (`/etc/nginx/conf.d/00-token-redact.conf`, Variablen `$request_redacted_hs`/`$referer_redacted_hs`).
+
+**Konfiguration:**
+
+- `HLS_SIGNIERT` (dienstlokal, systemd-Drop-in `systemd/storage-api.service.d/90-hls-signiert-6125.conf`).
+  - Er steuert nur die Ausgabe der signierten Adresse. Anschalten erst, wenn nginx die Locations unten hat.
+  - Solange er aus ist, bekommt ein signierter Lesezugriff auf ein privates Video keinen `X-HLS-URL` (#3029). Inhaber und Admins bekommen dann die unsignierte Adresse, die nginx mit `auth_request` für private Videos ablehnt.
+  - Ablauf: Der Schalter fällt weg, sobald alle Instanzen ihn an haben (Folge-Issue).
+- `STORAGE_SIGN_SECRETS`, `STORAGE_SIGN_ACTIVE_KID`: wie bei `/storage/sign`. Ohne sie gibt es keine signierte Adresse.
+
+**nginx (Kern: `sites-available/storage-api` und `vod-arkserver`; Kunden: dieselben Bausteine im Kundenlauf):**
+
+```nginx
+location = /_hls_zugang {
+    internal;
+    proxy_pass http://127.0.0.1:8080/storage/hls-zugang;
+    proxy_pass_request_body off;
+    proxy_set_header Content-Length "";
+    proxy_set_header X-Original-URI $hls_pfad;   # normalisierte $uri des Hauptabrufs
+}
+location = /storage/hls-zugang { return 404; }
+# signiert, VOR den unsignierten Regex-Locations (erste passende gewinnt):
+location ~ ^/uploads/storage/hs/[^/]+/(?<hls_sseg>media/.+\.ts)$ {
+    set $hls_pfad $uri;
+    auth_request /_hls_zugang;
+    alias /mnt/backup-disk/uploads/storage/$hls_sseg;
+    add_header 'Cache-Control' 'private, max-age=14400' always;   # nie public
+    # CORS wie bisher, types { video/mp2t ts; }
+}
+# … dasselbe für .m3u8 mit 'private, no-cache'
+# in JEDE bisherige HLS-Location (auch die verschachtelten auf vod):
+    set $hls_pfad $uri;
+    auth_request /_hls_zugang;
+```
+
+Auf dem vod-Host heißt der signierte Weg `/hs/<token>/media/…` ohne `/uploads/storage`. `set` muss in jeder verschachtelten Location stehen, nginx erbt es nicht.
+
+**Prüfen:**
+- `tests/test_hls_privat_6125.py`: öffentlich offen; privat ohne Signatur 403; mit eigener Signatur 200; fremde, abgelaufene oder gefälschte Signatur 403; eine Lese-Signatur zählt nicht; beendete Sitzung 403; gelöscht, verschlüsselt, unbekannt und `..` 403; privat schalten wirkt sofort; signierter HEAD gibt eine signierte Adresse, die durchkommt.
+- Live: `master.m3u8` eines privaten Videos ohne Signatur 403, über `X-HLS-URL` eines signierten HEAD 200; ein öffentliches Video unverändert 200.
+
+**Rückweg:** Drop-in entfernen, `daemon-reload`, Neustart. Die nginx-Dateien aus der Sicherung zurück, `nginx -t`, reload. Code: Revert. Daten ändern sich nicht.
+
+**Grenze:** Wer eine signierte Adresse hat, kann sie 4 h nutzen und weitergeben, wie einen signierten Link. Eine Adresse an einer Sitzung endet mit ihr.
+
 ## Instanz oneal (aiserver): von Hand gehoben (#4516)
 
 oneal läuft nicht über den Kundenlauf, sondern als eigener Dienst unter `/var/www/storage-api` auf aiserver. Unit `storage-api` (uvicorn :8001, User gsgbot) und `celery-worker`, SQLite `/var/lib/storage-api/storage.db`. Ausgerollt wird von Hand per SSH, nie über `deploy-aiserver` in `deploy.yml`: Dessen `git clean -fd` und `reset --hard` würden die lokale `requirements.txt` verwerfen.
