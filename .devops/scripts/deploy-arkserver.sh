@@ -76,6 +76,7 @@ mutated=false
 files=()
 B=""
 work=""
+req_new=""      # #5641: the merged requirements.txt for LIVE, when it changed
 
 health_ok() {
   local i
@@ -175,7 +176,69 @@ fail() {
 }
 die() { fail 1 "$*"; }
 trap 'fail $? "command failed (line $LINENO): $BASH_COMMAND"' ERR
-trap 'if [[ -n "$work" ]]; then rm -rf "$work"; fi' EXIT
+trap 'if [[ -n "$work" ]]; then rm -rf "$work"; fi; if [[ -n "$req_new" ]]; then rm -f "$req_new"; fi' EXIT
+
+merge_requirements() {
+  # #5641: LIVE/requirements.txt deliberately differs from the repo (the
+  # mac-transcoding-api line is a local path there). A release that only ADDS
+  # requirements, each already installed in the LIVE venv, is merged: the new
+  # file is the target's with LIVE's deliberate differences carried over. It
+  # is backed up and rolled back like every copied file. Nothing is installed
+  # here; a missing package, a removed or changed line, or a difference that
+  # does not carry over stops the deploy for a decision by hand.
+  req_new="$(mktemp)"
+  local msg
+  msg="$("$LIVE/venv/bin/python" -I - "$req_new" "$LIVE/requirements.txt" \
+      <(git show "$from_rev:requirements.txt") <(git show "$target:requirements.txt") <<'PY' 2>&1
+import difflib, sys
+out, live_p, old_p, new_p = sys.argv[1:5]
+live = open(live_p).read().splitlines()
+old = open(old_p).read().splitlines()
+new = open(new_p).read().splitlines()
+for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
+    if tag not in ("equal", "insert"):
+        sys.exit(f"requirements.txt removes or changes lines ({tag} {old[i1:i2]!r}) — deploy that by hand")
+carry = {}
+for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old, live, autojunk=False).get_opcodes():
+    if tag == "equal":
+        continue
+    if tag != "replace" or i2 - i1 != j2 - j1:
+        sys.exit(f"LIVE requirements.txt drifts beyond a line-for-line difference ({tag}) — deploy that by hand")
+    carry.update(zip(old[i1:i2], live[j1:j2]))
+added = [l for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes()
+         if tag == "insert" for l in new[j1:j2]]
+from importlib import metadata
+try:
+    from packaging.requirements import InvalidRequirement, Requirement
+except ImportError:
+    sys.exit("packaging not importable in the LIVE venv — cannot check new requirements")
+missing = []
+for line in added:
+    spec = line.split("#", 1)[0].strip()
+    if not spec:
+        continue
+    try:
+        req = Requirement(spec)
+    except InvalidRequirement:
+        sys.exit(f"new requirement {spec!r} is not a plain package spec — deploy that by hand")
+    if req.url:
+        sys.exit(f"new requirement {spec!r} points to a URL — deploy that by hand")
+    try:
+        have = metadata.version(req.name)
+    except metadata.PackageNotFoundError:
+        missing.append(f"{spec} (not installed)")
+        continue
+    if req.specifier and not req.specifier.contains(have, prereleases=True):
+        missing.append(f"{spec} (installed {have})")
+if missing:
+    sys.exit("not installed in the LIVE venv: " + "; ".join(missing) + " — install by hand first, then deploy again")
+with open(out, "w") as f:
+    f.write("\n".join(carry.get(l, l) for l in new) + "\n")
+print(f"requirements.txt: {len(added)} line(s) added, all installed; {len(carry)} LIVE difference(s) kept")
+PY
+)" || die "$msg"
+  echo "  $msg"
+}
 
 # --------------------------------------------------------------------- lock
 # One lock for the whole run: two invocations cannot both pass the drift
@@ -209,7 +272,7 @@ for line in "${changes[@]}"; do
   status="${line%%$'\t'*}"; path="${line#*$'\t'}"
   case "$path" in
     tests/*|scripts/test_*|docs/*|.github/*|.devops/*|devops|*.md|.gitignore|.env*.example) continue ;;
-    requirements.txt) die "requirements.txt changed — LIVE keeps a deliberate local-path difference; deploy that by hand" ;;
+    requirements.txt) merge_requirements; files+=("requirements.txt"); continue ;;
   esac
   # A deletion whose file is already gone from LIVE needs no decision any more
   # (e.g. tenant_config.json, removed by hand with a backup for #2911). Any
@@ -225,6 +288,7 @@ done
 # Every modified file must be byte-identical to the deployed revision, else
 # LIVE carries something unrecorded and copying would silently drop it.
 for f in "${files[@]}"; do
+  [[ "$f" != requirements.txt ]] || continue  # #5641: compared line by line in merge_requirements
   if git cat-file -e "$from_rev:$f" 2>/dev/null; then
     git show "$from_rev:$f" | cmp -s - "$LIVE/$f" || die "drift: $LIVE/$f differs from deployed $from_rev"
   else
@@ -291,7 +355,9 @@ mutated=true
 if [[ ${#files[@]} -gt 0 ]]; then
   step "Copy"
   for f in "${files[@]}"; do
-    if [[ -e "$LIVE/$f" ]]; then
+    if [[ "$f" == requirements.txt ]]; then
+      sudo tee "$LIVE/$f" < "$req_new" > /dev/null  # #5641: merged, LIVE differences kept
+    elif [[ -e "$LIVE/$f" ]]; then
       # Write in place: keeps owner, mode and ACLs of the live file.
       git show "$target:$f" | sudo tee "$LIVE/$f" > /dev/null
     else
@@ -331,7 +397,11 @@ fi
 
 step "Verify"
 for f in "${files[@]}"; do
-  git show "$target:$f" | cmp -s - "$LIVE/$f" || die "verify: $f differs after copy"
+  if [[ "$f" == requirements.txt ]]; then
+    cmp -s "$req_new" "$LIVE/$f" || die "verify: $f differs from the merged file after copy"
+  else
+    git show "$target:$f" | cmp -s - "$LIVE/$f" || die "verify: $f differs after copy"
+  fi
 done
 sudo journalctl -u "$SERVICE" --since "$since" --no-pager | grep -i "migration" || true
 # The new process must report the target, never an older or guessed commit.

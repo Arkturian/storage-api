@@ -149,6 +149,18 @@ Zuletzt geprobt: 01.12.2026 auf arkserver. Zurück auf a6b2f85 um 01:30:30Z, Hea
 
 **Rückweg:** Das Skript ist Werkzeug und liegt nicht im Live-Verzeichnis. Zurück heißt: den Commit zurücknehmen. Am laufenden Dienst ändert sich dadurch nichts.
 
+## Ausrollen am Kern: neue Abhängigkeiten (#5641)
+
+**Zweck:** `requirements.txt` in LIVE weicht absichtlich vom Repo ab: Die Zeile für mac-transcoding-api ist dort der lokale Pfad `/var/code/mac-transcoding-api`. Bis #5641 brach das Deploy-Skript deshalb bei jeder Änderung an der Datei ab. Jetzt führt es eine Änderung zusammen, wenn sie nur Zeilen **hinzufügt** und jede neue Anforderung im LIVE-venv **schon installiert** ist (geprüft mit `packaging` gegen `importlib.metadata`). Die neue Datei ist die des Ziels, mit den Abweichungen von LIVE Zeile für Zeile übernommen. Sie wird gesichert und beim Rückweg zurückgeschrieben wie jede kopierte Datei.
+
+**Das Skript installiert nichts.** Fehlt ein Paket oder passt die Version nicht, bricht es vor jeder Änderung ab und nennt das Paket. Dann zuerst von Hand ins LIVE-venv installieren (`/var/www/api-storage.arkturian.com/venv/bin/pip install '<anforderung>'`), danach erneut ausrollen. Entfernte oder geänderte Zeilen, URL-Anforderungen und eine Abweichung, die sich nicht Zeile für Zeile übertragen lässt, bleiben Handarbeit (Abbruch).
+
+**Prüfen:** Selbsttest `.devops/tests/test-deploy-arkserver.sh`, Fälle P (hinzugefügt und installiert), Q (nicht installiert) und R (Zeile entfernt).
+
+**`cryptography`:** steht seit #5641 ausdrücklich in `requirements.txt`. `main` importiert `storage.encryption` beim Start. Vorher kam das Paket nur über google-auth, und mit google-auth 2.45 fehlte es in einem frischen venv (aiserver, 08.12.2026).
+
+**Rückweg:** Commit zurücknehmen. Das Skript bricht dann bei `requirements.txt` wieder ab; die zusätzliche Zeile in LIVE stört nicht.
+
 ## Dateien an Ort und Stelle (Referenzen, #4561)
 
 **Zweck:** Eine Datei auf der Maschine der Instanz wird im Storage registriert (ID, Metadaten, Suche, `/storage/media/<id>`), **ohne Kopie**. Sie bleibt im Ordner, im Finder auffindbar. Die Rechte und die Signierung sind dieselben wie bei kopierten Dateien.

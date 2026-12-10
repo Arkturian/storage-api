@@ -44,6 +44,10 @@ python-dotenv>=1.0.1
 
 # Authentication
 passlib[bcrypt]>=1.7.4
+# Encrypted objects (#3230): main imports storage.encryption at start. It came
+# only through google-auth before, and google-auth 2.45 no longer brings it,
+# so a fresh venv did not start (aiserver, 08.12.2026, #5641).
+cryptography>=44
 
 # Task Queue
 celery>=5.4.0

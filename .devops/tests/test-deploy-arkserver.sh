@@ -272,5 +272,44 @@ else
   echo "  - skipped: needs passwordless sudo"; failn=$((failn + 1))
 fi
 
+# #5641: requirements.txt. LIVE keeps a deliberate line-for-line difference
+# (here: the git+ line is a local path). Seed LIVE at C5 by hand for each case.
+cd "$T/repo"
+printf 'fastapi>=0.1\ngit+https://example.invalid/mac-transcoding-api.git@dev\n' > requirements.txt
+git add requirements.txt; git commit -qm c5; C5="$(git rev-parse HEAD)"; git push -q origin main
+cd - > /dev/null
+seed_c5() {
+  fresh_live
+  for f in main.py storage/routes.py models.py; do git -C "$T/repo" show "$C5:$f" > "$T/live/$f"; done
+  printf 'fastapi>=0.1\n/var/code/mac-transcoding-api\n' > "$T/live/requirements.txt"
+  echo "$C5" > "$T/live/.deployed-rev"; echo "$C5" > "$T/live/.deployed-commit"
+}
+live_req_c5() { [[ "$(cat "$T/live/requirements.txt")" == $'fastapi>=0.1\n/var/code/mac-transcoding-api' ]]; }
+
+echo "P) requirements.txt adds an installed package: merged, LIVE difference kept"
+cd "$T/repo"; printf 'packaging>=1\n' >> requirements.txt; git commit -qam c6; C6="$(git rev-parse HEAD)"; git push -q origin main; cd - > /dev/null
+seed_c5
+run --expect "$C6"; rc=$?
+[[ $rc -eq 0 ]] && ok "exit 0" || { bad "exit $rc"; tail -8 "$T/out"; }
+[[ "$(cat "$T/live/requirements.txt")" == $'fastapi>=0.1\n/var/code/mac-transcoding-api\npackaging>=1' ]] \
+  && ok "new line added, local path kept" || bad "LIVE requirements: $(tr '\n' '|' < "$T/live/requirements.txt")"
+grep -q "1 line(s) added, all installed; 1 LIVE difference(s) kept" "$T/out" && ok "reported" || bad "no report"
+b="$(ls -d "$T"/backups/* | tail -1)"; [[ "$(cat "$b/live/requirements.txt")" == $'fastapi>=0.1\n/var/code/mac-transcoding-api' ]] \
+  && ok "old LIVE file backed up" || bad "backup missing"
+
+echo "Q) requirements.txt adds a package that is not installed: stops, nothing touched"
+cd "$T/repo"; printf 'packaging>=999\n' >> requirements.txt; git commit -qam c7; C7="$(git rev-parse HEAD)"; git push -q origin main; cd - > /dev/null
+seed_c5
+run --expect "$C7"; rc=$?
+[[ $rc -ne 0 ]] && grep -q "not installed in the LIVE venv: packaging>=999" "$T/out" && ok "refused, names the package" || { bad "exit $rc"; tail -5 "$T/out"; }
+live_req_c5 && [[ "$(cat "$T/live/.deployed-rev")" == "$C5" ]] && [[ ! -e "$T/fake/events" ]] && ok "nothing touched" || bad "touched"
+
+echo "R) requirements.txt removes a line: stops for a decision by hand"
+cd "$T/repo"; printf 'git+https://example.invalid/mac-transcoding-api.git@dev\n' > requirements.txt; git commit -qam c8; C8="$(git rev-parse HEAD)"; git push -q origin main; cd - > /dev/null
+seed_c5
+run --expect "$C8"; rc=$?
+[[ $rc -ne 0 ]] && grep -q "removes or changes lines" "$T/out" && ok "refused" || { bad "exit $rc"; tail -5 "$T/out"; }
+live_req_c5 && [[ ! -e "$T/fake/events" ]] && ok "nothing touched" || bad "touched"
+
 echo; echo "passed: $pass  failed: $failn"
 [[ $failn -eq 0 ]]
