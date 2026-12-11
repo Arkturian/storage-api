@@ -230,6 +230,7 @@ Zuletzt geprobt: 01.12.2026 auf arkserver. Zurück auf a6b2f85 um 01:30:30Z, Hea
 - Die Sicht muss für `storageworker` lesbar sein (bindfs `mirror=…:storageworker`), wenn der Transkodierer im Worker liest. Mit `TRANSCODING_MODE=remote` schickt der Worker die Datei an die transcoding-api.
 - **KI:** Die Vorgabe ist `ai_mode=none`, das kostet nichts. Eine Analyse liest dieselbe geprüfte Datei. Für Aufrufer hinter dem Gateway gilt weiter das Recht `storage:ki:analyse` (#4763).
 - **Original gelöscht, umbenannt oder aus den Wurzeln heraus:** `/storage/hls-zugang` sperrt den Stream (403), `/storage/media` antwortet mit 410. Eine nicht eingehängte Wurzel und EACCES sperren nicht. Bei 410 registriert man neu.
+- **Ausgerollt am Kern:** 11.12.2026, 65c1b5e. Rückweg geprobt am 11.12.2026: zurück auf ded96e6 um 20:03:31Z, Health grün 20:03:36Z; wieder vor auf 65c1b5e um 20:03:41Z, Health grün 20:03:48Z; die vier Worker beide Male aktiv. Das Drop-in mit `STORAGE_REFERENCE_ROOTS_DIR`/`…_PARENTS` bleibt beim Zurückgehen stehen, der alte Code ignoriert es.
 - **Original geändert:** Beim nächsten Abspielen gleicht eine Hintergrundaufgabe in storage-api nach der Antwort ab. Bei neuen Bytes gibt es eine neue Checksumme und HLS wird neu eingereiht, ebenso beim Lesen über `/storage/media` und im Prüflauf. Das alte HLS spielt weiter, bis das neue fertig ist. Eine neue KI-Analyse startet dabei nicht.
 
 **Prüfen:**
