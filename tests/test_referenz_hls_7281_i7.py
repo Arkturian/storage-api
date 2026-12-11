@@ -377,8 +377,21 @@ def onboarding(env):
     mounts = {neu.resolve(), env["view"].resolve()}
     import storage.referenz_wurzeln as RW
     env["mp"].setattr(RW.os.path, "ismount", lambda p: Path(p) in mounts)
-    env.update(dir=d, neu=neu)
+    # root-owned assignments in production; the test runner is not root
+    owners = env["tmp"] / "opencloud-views.d"
+    owners.mkdir()
+    env["mp"].setenv("STORAGE_REFERENCE_VIEW_OWNERS_DIR", str(owners))
+    env["mp"].setattr(RW, "_VERTRAUTE_UIDS", frozenset({os.getuid()}), raising=False)
+    _assign(owners, neu, "neukunde")
+    _assign(owners, env["view"], TENANT)
+    env.update(dir=d, neu=neu, owners=owners)
     return env
+
+
+def _assign(owners, view, mandant, mode=0o644, sicht=None):
+    f = owners / f"{view.name}.json"
+    f.write_text(json.dumps({"mandant": mandant, "space_id": "x", "sicht": sicht or str(view.resolve())}))
+    f.chmod(mode)
 
 
 def _put(e, key, mandant, pfad):
@@ -474,4 +487,37 @@ def test_onboarding_refuses_bad_paths(onboarding):
 def test_onboarding_off_without_dir(env):
     env["mp"].setenv("STORAGE_REFERENCE_ROOT_PARENTS", str(env["views"]))
     r = _put(env, ONBOARD, "neukunde", env["view"])
+    assert r.status_code == 503 and r.json()["detail"]["code"] == "wurzel_verzeichnis_aus"
+
+
+def test_onboarding_refuses_a_foreign_tenants_view(onboarding):
+    """Cloud-worker 0412c801: the key must not put tenant B's view under tenant A."""
+    e = onboarding
+    r = _put(e, ONBOARD, "neukunde", e["view"])          # the view of kunde67
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "sicht_fremder_mandant"
+    assert not (e["dir"] / "neukunde").exists()
+    assert _put(e, ONBOARD, TENANT, e["view"]).status_code == 200   # its own tenant may
+
+
+@pytest.mark.parametrize("schaden", ["fehlt", "gruppe_schreibt", "fremder_besitzer", "andere_sicht"])
+def test_onboarding_needs_a_trustworthy_assignment(onboarding, schaden):
+    e = onboarding
+    f = e["owners"] / f"{e['neu'].name}.json"
+    if schaden == "fehlt":
+        f.unlink()
+    elif schaden == "gruppe_schreibt":
+        f.chmod(0o664)
+    elif schaden == "fremder_besitzer":
+        import storage.referenz_wurzeln as RW
+        e["mp"].setattr(RW, "_VERTRAUTE_UIDS", frozenset({0}), raising=False)
+    else:
+        _assign(e["owners"], e["neu"], "neukunde", sicht="/srv/opencloud-views/anders")
+    r = _put(e, ONBOARD, "neukunde", e["neu"])
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "sicht_ohne_zuordnung", r.text
+    assert not (e["dir"] / "neukunde").exists()
+
+
+def test_onboarding_off_without_owner_assignments(onboarding):
+    onboarding["mp"].delenv("STORAGE_REFERENCE_VIEW_OWNERS_DIR")
+    r = _put(onboarding, ONBOARD, "neukunde", onboarding["neu"])
     assert r.status_code == 503 and r.json()["detail"]["code"] == "wurzel_verzeichnis_aus"

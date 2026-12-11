@@ -15,15 +15,19 @@ storage.references reads that file on every call.
 Who may call: a key with the route profile `referenz-wurzeln` (held by
 cloud-api only) or a real admin. A path is accepted only if it is a mounted
 directory (the view, not an empty folder before mounting; FileSync 4b879e5e),
-free of symlinks, strictly below one of STORAGE_REFERENCE_ROOT_PARENTS, and
-never a personal OpenCloud drive. Removing a root deletes no object; reads of
+free of symlinks, strictly below one of STORAGE_REFERENCE_ROOT_PARENTS, never a
+personal OpenCloud drive, and only for the tenant its root-owned assignment in
+STORAGE_REFERENCE_VIEW_OWNERS_DIR names (Cloud-worker 0412c801: the key is in
+reach of the agents on the core, so it must not cross a tenant boundary). Removing a root deletes no object; reads of
 its references are refused until a root covers them again.
 """
 from __future__ import annotations
 
 import fcntl
+import json
 import logging
 import os
+import stat
 from pathlib import Path
 from typing import List, Optional
 
@@ -87,8 +91,41 @@ def _form(pfad: str) -> Path:
     return Path(pfad)
 
 
-def pfad_pruefen(pfad: str) -> Path:
-    """The accepted root for `pfad`, or the HTTPException that refuses it."""
+# Owners of a view (Cloud-worker 0412c801): the onboarding key is in reach of
+# the agents on the core (they run as cloud-api's user), so a view is accepted
+# only for the tenant it was made for. FileSync's root-run onboarding (I11)
+# writes /etc/opencloud-views.d/<binding>.json = {"mandant", "space_id", "sicht"}
+# when it mounts the view; only files owned by these uids count.
+_VERTRAUTE_UIDS = frozenset({0})
+
+
+def sicht_mandant(sicht: Path) -> str:
+    """The tenant a mounted view belongs to, from its root-owned assignment file."""
+    raw = os.getenv("STORAGE_REFERENCE_VIEW_OWNERS_DIR", "").strip()
+    if not raw:
+        raise _fehler(503, "wurzel_verzeichnis_aus", "view owners are not configured here")
+    datei = Path(raw) / f"{sicht.name}.json"
+    try:
+        st = datei.lstat()
+    except FileNotFoundError:
+        raise _fehler(422, "sicht_ohne_zuordnung", "this view has no owner assignment")
+    except OSError:
+        raise _fehler(422, "sicht_ohne_zuordnung", "the owner assignment of this view is not readable")
+    if not stat.S_ISREG(st.st_mode) or st.st_uid not in _VERTRAUTE_UIDS or st.st_mode & 0o022:
+        logger.warning("owner assignment %s refused (not a regular root-owned file, or writable by others)", datei)
+        raise _fehler(422, "sicht_ohne_zuordnung", "the owner assignment of this view is not trustworthy")
+    try:
+        daten = json.loads(datei.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raise _fehler(422, "sicht_ohne_zuordnung", "the owner assignment of this view is not readable")
+    mandant = daten.get("mandant") if isinstance(daten, dict) else None
+    if not isinstance(mandant, str) or daten.get("sicht") != str(sicht):
+        raise _fehler(422, "sicht_ohne_zuordnung", "the owner assignment does not name this view")
+    return mandant
+
+
+def pfad_pruefen(pfad: str, mandant: str) -> Path:
+    """The accepted root for `pfad` as a root of `mandant`, or the HTTPException that refuses it."""
     p = _form(pfad)
     if references.is_personal_drive(p):
         raise _fehler(422, "persoenliches_laufwerk", "a personal drive is never a reference root")
@@ -111,6 +148,8 @@ def pfad_pruefen(pfad: str) -> Path:
         raise _fehler(404, "pfad_fehlt", "pfad is not a directory")
     if not os.path.ismount(echt):
         raise _fehler(422, "keine_sicht", "pfad is not a mounted view")
+    if sicht_mandant(echt) != mandant:
+        raise _fehler(422, "sicht_fremder_mandant", "this view belongs to another tenant")
     return echt
 
 
@@ -178,7 +217,7 @@ def wurzel_setzen(mandant: str, antrag: WurzelAntrag, request: Request, db: Sess
     """Add one root (idempotent). Takes effect at once, no restart."""
     wer = _ausweis(request, db, current_user)
     datei = _datei(mandant)
-    wurzel = str(pfad_pruefen(antrag.pfad))
+    wurzel = str(pfad_pruefen(antrag.pfad, mandant))
     with _Sperre(datei.parent):
         zeilen = references.read_roots_file(datei)
         if wurzel in zeilen:

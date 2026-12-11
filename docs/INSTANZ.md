@@ -179,6 +179,7 @@ Zuletzt geprobt: 01.12.2026 auf arkserver. Zurück auf a6b2f85 um 01:30:30Z, Hea
 | `STORAGE_REFERENCE_TENANT_ROOTS` | Kundeninstanz: Kundenlauf aus `~/agentos-tenants/<instanz>/storage-referenzen.yaml` (`referenz_wurzeln: {<mandant>: [<pfad>, …]}`, am Steuerrechner, Cloud-release), nur solange die Funktion `storage_referenzen` in der Config-API für die Instanz `an` ist | Wurzeln je Mandantenschlüssel, `mandant=/pfad;mandant=/pfad2` |
 | `STORAGE_REFERENCE_ROOTS_DIR` | am Kern: dasselbe Drop-in, `/etc/storage-api/referenz-wurzeln.d` (storageapi:storageapi 0755) | Wurzeln je Mandant zur Laufzeit: eine Datei je Mandant, ein Pfad je Zeile, bei jedem Zugriff gelesen. Eine Datei, die Gruppe oder andere schreiben dürfen, wird verworfen. Leer heißt aus. |
 | `STORAGE_REFERENCE_ROOT_PARENTS` | am Kern: dasselbe Drop-in, `/srv/opencloud-views` | Nur darunter nimmt der Onboarding-Aufruf eine Wurzel an, durch `:` getrennt |
+| `STORAGE_REFERENCE_VIEW_OWNERS_DIR` | am Kern: dasselbe Drop-in, `/etc/opencloud-views.d` (root:root 0755, schreibt FileSyncs Onboarding I11) | Zuordnung Sicht → Mandant, `<binding>.json` = `{"mandant", "space_id", "sicht"}`; nur Dateien von root, für Gruppe und andere nicht schreibbar |
 
 - **Leer oder nicht gesetzt heißt aus:** Registrieren ergibt 403 `reference_forbidden`.
 - **Drive-Bereiche eines Kunden (Projekt 67, seit 11.12.2026):** Die Wurzel ist FileSyncs schreibgeschützte bindfs-Sicht eines eigenen Projekt-Space, `<mandant>=/srv/opencloud-views/<binding>`, zum Beispiel `user-2a7bf30361d8=/srv/opencloud-views/mario-homepage`. Ein persönliches Laufwerk wird nie eingebunden.
@@ -214,13 +215,14 @@ Zuletzt geprobt: 01.12.2026 auf arkserver. Zurück auf a6b2f85 um 01:30:30Z, Hea
 
 - **Ausweis:** ein Storage-Schlüssel mit Routenprofil `referenz-wurzeln`, Halter nur cloud-api (FileSync 4b879e5e). Anlegen mit `scripts/service_keys.py`. Alternativ ein echter Admin.
 - **Antwort 200:** `{"mandant", "wurzeln": [...], "wirksam": [...], "geaendert": true|false}`, bei GET ohne `geaendert`.
-- **Angenommen** wird nur ein eingehängtes Verzeichnis (`ismount`) ohne Symlink, echt unter `STORAGE_REFERENCE_ROOT_PARENTS`, kein persönliches Laufwerk.
+- **Angenommen** wird nur ein eingehängtes Verzeichnis (`ismount`) ohne Symlink, echt unter `STORAGE_REFERENCE_ROOT_PARENTS`, kein persönliches Laufwerk, und nur für den Mandanten aus der root-eigenen Zuordnung der Sicht. Grund (Cloud-worker 0412c801): Am Kern laufen Agenten als derselbe Benutzer wie cloud-api, der Schlüssel ist also in ihrer Reichweite und darf keine Mandantengrenze überschreiten.
 - **Fehlercodes:**
   - 401 ohne Schlüssel;
   - 403 `route_profile_denied` (Schlüssel eines anderen Profils), 403 `nicht_berechtigt` (Mandantenschlüssel ohne Profil);
   - 404 `pfad_fehlt` (nicht vorhanden oder kein Verzeichnis);
   - 422 `pfad_ungueltig` (relativ, nicht normalisiert, Symlink), `pfad_ausserhalb`, `keine_sicht` (nicht eingehängt), `persoenliches_laufwerk`, `mandant_ungueltig`;
-  - 503 `wurzel_verzeichnis_aus` (Verzeichnis oder Eltern auf dieser Instanz nicht eingerichtet).
+  - 422 `sicht_fremder_mandant` (die Zuordnung nennt einen anderen Mandanten), `sicht_ohne_zuordnung` (keine, nicht von root, beschreibbar oder für eine andere Sicht);
+  - 503 `wurzel_verzeichnis_aus` (Verzeichnis, Eltern oder Zuordnungen auf dieser Instanz nicht eingerichtet).
 - **Abbau:** cloud-api ruft zuerst `DELETE`, dann nimmt FileSync die Sicht weg (Tor „Löschen“, I14).
 - **Einrichten am Kern (einmal):** `install -d -o storageapi -g storageapi -m 0755 /etc/storage-api/referenz-wurzeln.d`, dazu das Drop-in, dann `daemon-reload` und Neustart.
 
