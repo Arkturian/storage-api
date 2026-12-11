@@ -179,6 +179,10 @@ Zuletzt geprobt: 01.12.2026 auf arkserver. Zurück auf a6b2f85 um 01:30:30Z, Hea
 | `STORAGE_REFERENCE_TENANT_ROOTS` | Kundeninstanz: Kundenlauf aus `~/agentos-tenants/<instanz>/storage-referenzen.yaml` (`referenz_wurzeln: {<mandant>: [<pfad>, …]}`, am Steuerrechner, Cloud-release), nur solange die Funktion `storage_referenzen` in der Config-API für die Instanz `an` ist | Wurzeln je Mandantenschlüssel, `mandant=/pfad;mandant=/pfad2` |
 
 - **Leer oder nicht gesetzt heißt aus:** Registrieren ergibt 403 `reference_forbidden`.
+- **Drive-Bereiche eines Kunden (Projekt 67, seit 11.12.2026):** Die Wurzel ist FileSyncs schreibgeschützte bindfs-Sicht eines eigenen Projekt-Space, `<mandant>=/srv/opencloud-views/<binding>`, zum Beispiel `user-2a7bf30361d8=/srv/opencloud-views/mario-homepage`. Ein persönliches Laufwerk wird nie eingebunden.
+  - Die Sicht braucht `mirror=www-data:storageapi:storageworker`. storage-api liefert aus, der HLS-Task liest als `storageworker`.
+  - Sie darf **nicht** `xattr-none` tragen: OpenCloud-Objekte erkennt storage-api an `user.oc.id`. Ohne die Kennung antworteten die Pilotobjekte am 11.12. mit 404 `file_missing`.
+  - Private Konten mit Verschlüsselungspflicht bekommen keine Referenzen (422 `privat_konto_unverschluesselt`).
 - **Hinter dem MCP-Gateway** zählt der Mandant des Aufrufers (`X-Caller-Tenant`, geglaubt nur vom Gateway- bzw. Hauptschlüssel), nie der Schlüssel des Gateways selbst. Ein Agent bekommt also nie die Admin-Wurzeln. Beim Lesen gelten zusätzlich die Wurzeln des `origin_tenant` des Objekts.
 - Bis 01.12.2026 standen die Pfade des Kerns als Vorgabe im Code. Das galt auf jeder Instanz, auch auf Kundeninstanzen.
 - Die Pfade sind Projektdaten des Kunden. Sie gehören nie in die Config-API und nie in `tenants.json`.
