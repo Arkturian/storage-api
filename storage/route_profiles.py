@@ -51,6 +51,11 @@ Who holds which profile (read from the callers' code, 21.11.2026):
   pdf-themes-leser  markdown-api of the instance (#5611): lists the collection
                  pdf-themes of its tenant with checksums, whoever stored the rows,
                  and reads their bytes, private ones included. Nothing else.
+  referenz-wurzeln  cloud-api's customer onboarding (Projekt 67, I7/I11/I12;
+                 FileSync 4b879e5e: one holder, cloud-api): reads, adds and
+                 removes the runtime reference roots of a tenant
+                 (storage/referenz_wurzeln.py). Only read-only Drive views below
+                 STORAGE_REFERENCE_ROOT_PARENTS. No upload, no read of any object.
 """
 import re
 from typing import Callable, Iterable, Mapping, Optional
@@ -69,6 +74,8 @@ PORTAL_DIENST = "portal-dienst"
 RUNDGANG = "rundgang"
 PDF_THEMES_SCHREIBER = "pdf-themes-schreiber"
 PDF_THEMES_LESER = "pdf-themes-leser"
+REFERENZ_WURZELN = "referenz-wurzeln"
+_WURZEL = r"/storage/referenz-wurzeln/[A-Za-z0-9][A-Za-z0-9_.@-]{0,127}"
 # Profiles whose every call must act for a person (main.py, before any handler).
 ON_BEHALF_REQUIRED = frozenset({PORTAL_DIENST})
 
@@ -147,6 +154,11 @@ ROUTE_PROFILES = {
     PDF_THEMES_LESER: (
         ("GET", "/storage/list"),
         ("GET", r"/storage/media/[0-9]+"),
+    ),
+    REFERENZ_WURZELN: (
+        ("GET", _WURZEL),
+        ("PUT", _WURZEL),
+        ("DELETE", _WURZEL),
     ),
 }
 

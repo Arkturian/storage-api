@@ -4983,6 +4983,7 @@ def get_media_variant(
         if _ref.missing:
             raise HTTPException(status_code=410, detail={
                 "error": "referenced file is missing", "code": "reference_missing"})
+        _references.renew_hls_if_changed(obj, _ref)  # Projekt 67 / I7: new bytes, new HLS
     elif _opencloud.is_opencloud_object(obj):
         _oc = _opencloud.refresh_reference(obj, db)
         if _oc.unreadable:

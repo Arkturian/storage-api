@@ -534,6 +534,9 @@ async def storage_media_head_headers(request: Request, call_next):
 
 
 # Include routers
+# Projekt 67 / I7: before the generic storage routes, so no catch-all path wins.
+from storage import referenz_wurzeln as _referenz_wurzeln  # noqa: E402
+app.include_router(_referenz_wurzeln.router, prefix="/storage", tags=["Storage"])
 app.include_router(storage_routes.router, prefix="/storage", tags=["Storage"])
 from storage import share_links as _share_links  # noqa: E402  #3329
 app.include_router(_share_links.router, prefix="/storage", tags=["Storage"])

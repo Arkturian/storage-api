@@ -1781,6 +1781,7 @@ async def enqueue_ai_safety_and_transcoding(storage_obj, db=None, skip_ai_safety
         # Handle external storage mode: download file temporarily for AI analysis
         temp_file_for_external = None
         external_handed_off = False
+        reference_source = None  # checked file of a reference, handed to the transcoding task
         storage_mode = getattr(storage_obj, 'storage_mode', 'copy')
 
         if storage_mode == "external":
@@ -1821,6 +1822,19 @@ async def enqueue_ai_safety_and_transcoding(storage_obj, db=None, skip_ai_safety
                 import traceback
                 traceback.print_exc()
                 return
+        elif storage_mode == "reference":
+            # Projekt 67 / I7: a reference has no file under its object_key
+            # (ref_<uuid>_<ext>). Read the referenced file itself, checked
+            # against the allowed roots with symlinks resolved — for analysis
+            # and transcoding alike. Nothing readable: nothing derived.
+            from storage import references as _references
+            file_path = _references.path_at_read(storage_obj)
+            if file_path is None:
+                logger.warning(f"reference object {storage_obj.id}: no readable file inside the allowed roots"
+                               f" — no analysis, no transcoding")
+                return
+            reference_source = file_path
+            print(f"📁 [REFERENCE MODE] Using referenced file of object {storage_obj.id}")
         else:
             # Normal mode: use local file
             file_path = generic_storage.absolute_path_for_key(storage_obj.object_key, tenant_id)
@@ -2044,29 +2058,8 @@ async def enqueue_ai_safety_and_transcoding(storage_obj, db=None, skip_ai_safety
                     # Check if transcoding is enabled and should be done
                     if is_enabled and should_transcode:
                         logger.error(f"✅ Transcoding enabled, queueing Celery task for storage object {storage_obj.id}")
-
-                        # Mark in database that transcoding is queued
-                        from datetime import datetime, timezone
-                        from database import SessionLocal
-                        from models import StorageObject
-
-                        db_session = SessionLocal()
-                        try:
-                            storage_obj_refresh = db_session.get(StorageObject, storage_obj.id)
-                            if storage_obj_refresh:
-                                storage_obj_refresh.transcoding_status = "queued"
-                                if not storage_obj_refresh.metadata_json:
-                                    storage_obj_refresh.metadata_json = {}
-                                storage_obj_refresh.metadata_json['transcoding_queued_at'] = datetime.now(timezone.utc).isoformat()
-                                db_session.commit()
-                                print(f"✅ Database updated - transcoding status: queued")
-                        finally:
-                            db_session.close()
-
-                        # Queue Celery task for video transcoding
-                        from tasks.transcoding import process_video_transcoding
-                        process_video_transcoding.delay(storage_obj.id)
-
+                        from storage.transcoding_helper import enqueue_transcoding
+                        enqueue_transcoding(storage_obj.id, reference_source)
                         print(f"✅ Transcoding task queued for storage object {storage_obj.id}")
                     else:
                         print(f"ℹ️  Transcoding disabled or not needed for this file type")

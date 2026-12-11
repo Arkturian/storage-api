@@ -4,7 +4,8 @@
 For each reference object (absolute reference_path, not OpenCloud) it compares
 the file with the stored baseline, like a read through /storage/media would:
 
-* changed   — new bytes: checksum updated, derivatives dropped, reference_changed_at set
+* changed   — new bytes: checksum updated, derivatives dropped, reference_changed_at set,
+              a video is transcoded again from the checked file
 * missing   — the file is gone: reference_state="missing" (the object stays)
 * restored  — a missing file is back: reference_state="ok"
 * skipped   — its root is absent or empty (an unmounted share looks like a
@@ -61,6 +62,7 @@ def run(db, *, tenant=None, limit=None, out=sys.stdout) -> dict:
             else:
                 reason = None
                 res = references.check(obj, db, resolve=references.path_at_read, mark_missing=True)
+                references.renew_hls_if_changed(obj, res)  # Projekt 67 / I7
                 status = ("unreadable" if res.unreadable else "skipped" if res.root_unavailable else
                           "missing" if res.missing else
                           "refused" if res.refused else "restored" if res.restored else

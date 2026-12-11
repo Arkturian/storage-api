@@ -177,12 +177,15 @@ Zuletzt geprobt: 01.12.2026 auf arkserver. Zurück auf a6b2f85 um 01:30:30Z, Hea
 |---|---|---|
 | `STORAGE_REFERENCE_ROOTS` | am Kern: Drop-in `storage-api.service.d/70-reference-roots-4561.conf` (Spiegel unter `systemd/`) | Wurzeln für echte Admins, durch `:` getrennt |
 | `STORAGE_REFERENCE_TENANT_ROOTS` | Kundeninstanz: Kundenlauf aus `~/agentos-tenants/<instanz>/storage-referenzen.yaml` (`referenz_wurzeln: {<mandant>: [<pfad>, …]}`, am Steuerrechner, Cloud-release), nur solange die Funktion `storage_referenzen` in der Config-API für die Instanz `an` ist | Wurzeln je Mandantenschlüssel, `mandant=/pfad;mandant=/pfad2` |
+| `STORAGE_REFERENCE_ROOTS_DIR` | am Kern: dasselbe Drop-in, `/etc/storage-api/referenz-wurzeln.d` (storageapi:storageapi 0755) | Wurzeln je Mandant zur Laufzeit: eine Datei je Mandant, ein Pfad je Zeile, bei jedem Zugriff gelesen. Eine Datei, die Gruppe oder andere schreiben dürfen, wird verworfen. Leer heißt aus. |
+| `STORAGE_REFERENCE_ROOT_PARENTS` | am Kern: dasselbe Drop-in, `/srv/opencloud-views` | Nur darunter nimmt der Onboarding-Aufruf eine Wurzel an, durch `:` getrennt |
 
 - **Leer oder nicht gesetzt heißt aus:** Registrieren ergibt 403 `reference_forbidden`.
 - **Drive-Bereiche eines Kunden (Projekt 67, seit 11.12.2026):** Die Wurzel ist FileSyncs schreibgeschützte bindfs-Sicht eines eigenen Projekt-Space, `<mandant>=/srv/opencloud-views/<binding>`, zum Beispiel `user-2a7bf30361d8=/srv/opencloud-views/mario-homepage`. Ein persönliches Laufwerk wird nie eingebunden.
   - Die Sicht braucht `mirror=www-data:storageapi:storageworker`. storage-api liefert aus, der HLS-Task liest als `storageworker`.
   - Sie darf **nicht** `xattr-none` tragen: OpenCloud-Objekte erkennt storage-api an `user.oc.id`. Ohne die Kennung antworteten die Pilotobjekte am 11.12. mit 404 `file_missing`.
   - Private Konten mit Verschlüsselungspflicht bekommen keine Referenzen (422 `privat_konto_unverschluesselt`).
+  - Ein persönliches OpenCloud-Laufwerk (`…/storage/users/users`) ist nie eine Wurzel. Der Code verwirft es aus jeder Quelle, auch aus env (Projekt 67 / I7).
 - **Hinter dem MCP-Gateway** zählt der Mandant des Aufrufers (`X-Caller-Tenant`, geglaubt nur vom Gateway- bzw. Hauptschlüssel), nie der Schlüssel des Gateways selbst. Ein Agent bekommt also nie die Admin-Wurzeln. Beim Lesen gelten zusätzlich die Wurzeln des `origin_tenant` des Objekts.
 - Bis 01.12.2026 standen die Pfade des Kerns als Vorgabe im Code. Das galt auf jeder Instanz, auch auf Kundeninstanzen.
 - Die Pfade sind Projektdaten des Kunden. Sie gehören nie in die Config-API und nie in `tenants.json`.
@@ -201,6 +204,34 @@ Zuletzt geprobt: 01.12.2026 auf arkserver. Zurück auf a6b2f85 um 01:30:30Z, Hea
   - **nicht lesbar:** 503 `reference_unreadable`.
 - `reference_state` (`ok`/`missing`) schreibt nur der Prüflauf. Ein nicht eingehängter Ordner sähe beim Lesen aus wie gelöscht.
 
+**Onboarding-Aufruf (Projekt 67 / I7, mit I11/I12 abgestimmt):** Ein neuer Kunde bekommt bei FileSync (I11) einen eigenen Drive-Projektbereich und eine schreibgeschützte bindfs-Sicht. FileSyncs Skript gibt `{"mandant", "space_id", "sicht", "geaendert"}` aus. Danach trägt cloud-api (I12) die Sicht hier als Wurzel ein, ohne Neustart und ohne root:
+
+| Aufruf | Wirkung |
+|---|---|
+| `PUT /storage/referenz-wurzeln/{mandant}` mit Body `{"pfad": "<sicht>"}` | Wurzel hinzufügen, idempotent |
+| `GET /storage/referenz-wurzeln/{mandant}` | Wurzeln aus der Datei (`wurzeln`) und alle wirksamen (`wirksam`) |
+| `DELETE /storage/referenz-wurzeln/{mandant}?pfad=<sicht>` | Wurzel entfernen, idempotent; Objekte bleiben, ihr Lesen wird abgewiesen |
+
+- **Ausweis:** ein Storage-Schlüssel mit Routenprofil `referenz-wurzeln`, Halter nur cloud-api (FileSync 4b879e5e). Anlegen mit `scripts/service_keys.py`. Alternativ ein echter Admin.
+- **Antwort 200:** `{"mandant", "wurzeln": [...], "wirksam": [...], "geaendert": true|false}`, bei GET ohne `geaendert`.
+- **Angenommen** wird nur ein eingehängtes Verzeichnis (`ismount`) ohne Symlink, echt unter `STORAGE_REFERENCE_ROOT_PARENTS`, kein persönliches Laufwerk.
+- **Fehlercodes:**
+  - 401 ohne Schlüssel;
+  - 403 `route_profile_denied` (Schlüssel eines anderen Profils), 403 `nicht_berechtigt` (Mandantenschlüssel ohne Profil);
+  - 404 `pfad_fehlt` (nicht vorhanden oder kein Verzeichnis);
+  - 422 `pfad_ungueltig` (relativ, nicht normalisiert, Symlink), `pfad_ausserhalb`, `keine_sicht` (nicht eingehängt), `persoenliches_laufwerk`, `mandant_ungueltig`;
+  - 503 `wurzel_verzeichnis_aus` (Verzeichnis oder Eltern auf dieser Instanz nicht eingerichtet).
+- **Abbau:** cloud-api ruft zuerst `DELETE`, dann nimmt FileSync die Sicht weg (Tor „Löschen“, I14).
+- **Einrichten am Kern (einmal):** `install -d -o storageapi -g storageapi -m 0755 /etc/storage-api/referenz-wurzeln.d`, dazu das Drop-in, dann `daemon-reload` und Neustart.
+
+**Videos als Referenz (HLS, Projekt 67 / I7):**
+- Registriert man ein Video als Referenz, entsteht HLS ohne Kopie des Originals. Die Quelle ist die geprüfte Datei (`references.path_at_read`: Wurzeln, Symlinks aufgelöst). storage-api gibt sie dem Task als `source_path` mit, denn der Celery-Worker hat keine Wurzel-Variablen. Der Task prüft noch einmal (absolut, kein Symlink, reguläre Datei).
+- Die Ausgabe liegt immer unter `STORAGE_UPLOAD_DIR/media/<tenant>/<stamm>_transcoded`, nie im Ordner des Originals.
+- Die Sicht muss für `storageworker` lesbar sein (bindfs `mirror=…:storageworker`), wenn der Transkodierer im Worker liest. Mit `TRANSCODING_MODE=remote` schickt der Worker die Datei an die transcoding-api.
+- **KI:** Die Vorgabe ist `ai_mode=none`, das kostet nichts. Eine Analyse liest dieselbe geprüfte Datei. Für Aufrufer hinter dem Gateway gilt weiter das Recht `storage:ki:analyse` (#4763).
+- **Original gelöscht, umbenannt oder aus den Wurzeln heraus:** `/storage/hls-zugang` sperrt den Stream (403), `/storage/media` antwortet mit 410. Eine nicht eingehängte Wurzel und EACCES sperren nicht. Bei 410 registriert man neu.
+- **Original geändert:** Beim nächsten Abspielen gleicht eine Hintergrundaufgabe in storage-api nach der Antwort ab. Bei neuen Bytes gibt es eine neue Checksumme und HLS wird neu eingereiht, ebenso beim Lesen über `/storage/media` und im Prüflauf. Das alte HLS spielt weiter, bis das neue fertig ist. Eine neue KI-Analyse startet dabei nicht.
+
 **Prüfen:**
 ```bash
 set -a; . <env-datei der storage-api>; set +a
@@ -218,7 +249,8 @@ sudo -u <dienstbenutzer> -E venv/bin/python scripts/reference_check.py [--tenant
 
 **Grenzen:**
 - Ohne Datei-ID ist eine verschobene oder umbenannte Datei dasselbe wie eine fehlende. Man registriert sie neu.
-- Registrieren liest die Datei einmal ganz, bis `MAX_FILE_SIZE`.
+- Registrieren liest die Datei einmal ganz, bis `MAX_FILE_SIZE` (500 MB). Das gilt auch für Videos.
+- Kundeninstanzen haben keine HLS-Location in nginx (#6125). Dort entsteht HLS, wird aber nicht ausgeliefert.
 - Google Docs (native Dokumente) gibt es nicht als PDF. Dafür bräuchte es die Drive-API, die nicht gebaut ist.
 - Objekte von vor #4561 haben keine Ausgangswerte. Der erste Lesezugriff übernimmt sie ohne neue Checksumme, außer die Größe weicht ab.
 

@@ -28,6 +28,10 @@ from __future__ import annotations
 
 import logging
 import os
+import re
+import stat
+import threading
+import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -55,16 +59,80 @@ Clock = Callable[[], datetime]
 # ~/agentos-tenants/<instance>/storage-referenzen.yaml through the customer
 # run, only while the Config-API function storage_referenzen is on.
 
+def personal_drives_root() -> Path:
+    """OpenCloud's personal drives (``…/storage/users/users``). Never a root
+    (concept 5939, rule 8): a customer's whole private drive must not become
+    readable through storage, whatever the configuration says."""
+    return opencloud.projects_root().parent / "users"
+
+
+def is_personal_drive(path: Path) -> bool:
+    drives = personal_drives_root()
+    return path == drives or drives in path.parents
+
+
 def _resolve_roots(parts) -> list:
     roots = []
     for part in parts:
         part = part.strip()
         if part:
             try:
-                roots.append(Path(part).resolve())
+                root = Path(part).resolve()
             except (OSError, RuntimeError):
                 continue
+            if is_personal_drive(root):
+                logger.warning("reference root %s is a personal OpenCloud drive — ignored", root)
+                continue
+            roots.append(root)
     return roots
+
+
+# --- tenant roots at runtime (Projekt 67 / I7) ------------------------------------
+# STORAGE_REFERENCE_ROOTS_DIR names a directory with one file per tenant
+# (file name = tenant, one absolute path per line, "#" comments). It is read on
+# every call, so a new customer needs no restart. storage/referenz_wurzeln.py
+# writes it (onboarding route); a file group or others may write is ignored.
+TENANT_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.@-]{0,127}")
+
+
+def roots_dir() -> Optional[Path]:
+    raw = os.getenv("STORAGE_REFERENCE_ROOTS_DIR", "").strip()
+    return Path(raw) if raw else None
+
+
+def roots_file(tenant: str) -> Optional[Path]:
+    """The runtime roots file of `tenant`, or None (dir off or name not allowed)."""
+    d = roots_dir()
+    if d is None or not TENANT_NAME_RE.fullmatch(tenant or ""):
+        return None
+    return d / tenant
+
+
+def read_roots_file(path: Path) -> list:
+    """The raw lines (paths) of one roots file; [] if absent. A file that
+    group or others may write is refused: it would let anyone with that
+    write right widen what storage serves."""
+    try:
+        st = path.lstat()
+    except FileNotFoundError:
+        return []
+    except OSError as exc:
+        logger.warning("reference roots file %s not readable: %s", path, exc)
+        return []
+    if not stat.S_ISREG(st.st_mode) or st.st_mode & 0o022:
+        logger.warning("reference roots file %s ignored (not a regular file or writable by others)", path)
+        return []
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        logger.warning("reference roots file %s not readable: %s", path, exc)
+        return []
+    lines = []
+    for line in text.splitlines():
+        line = line.split("#", 1)[0].strip()
+        if line and Path(line).is_absolute():
+            lines.append(line)
+    return lines
 
 
 def reference_roots(tenant: Optional[str] = None) -> list:
@@ -76,6 +144,9 @@ def reference_roots(tenant: Optional[str] = None) -> list:
         name, sep, path = entry.partition("=")
         if sep and name.strip() == tenant:
             mine.append(path)
+    f = roots_file(tenant) if tenant else None
+    if f is not None:
+        mine += read_roots_file(f)
     return _resolve_roots(mine)
 
 
@@ -270,3 +341,103 @@ def root_present(root: Path) -> bool:
         return root.is_dir() and any(root.iterdir())
     except OSError:
         return False
+
+
+# --- streams of a reference (Projekt 67 / I7) ---------------------------------------
+@dataclass
+class StreamSource:
+    blocked: bool = False      # the HLS of this object must not be served
+    changed: bool = False      # file differs from the baseline: run check() soon
+    path: Optional[Path] = None
+
+
+def source_for_stream(obj) -> StreamSource:
+    """Cheap per-request look at the source of a reference's HLS (nginx asks for
+    every segment). Blocked: marked missing, deleted under a present root, or
+    no longer inside the allowed roots (moved out, replaced by a symlink). Not
+    blocked: an unmounted root and EACCES — like the check run, an error of
+    this read is never taken for a deleted file. Never hashes, never writes."""
+    res = StreamSource()
+    if getattr(obj, "storage_mode", None) != "reference":
+        return res
+    if getattr(obj, "reference_state", None) == STATE_MISSING:
+        res.blocked = True
+        return res
+    if not is_path_reference(obj):
+        return res  # OpenCloud objects: the folder sync marks them missing
+    real = path_at_read(obj)
+    if real is None:
+        state = _probe(Path(obj.reference_path))
+        if state == "gone":
+            root = root_of(obj)
+            res.blocked = root is not None and root_present(root)
+        elif state == "present":
+            res.blocked = True
+        return res
+    res.path = real
+    try:
+        st = real.stat()
+    except OSError:
+        return res
+    if obj.reference_mtime_ns is not None and obj.reference_size is not None:
+        res.changed = (st.st_mtime_ns, st.st_size) != (obj.reference_mtime_ns, obj.reference_size)
+    return res
+
+
+def renew_hls_if_changed(obj, res: "CheckResult") -> bool:
+    """New bytes in a referenced video: transcode again from the checked file.
+    The old HLS stays playable until the new one is complete."""
+    if not (res.changed and res.path is not None):
+        return False
+    if not (getattr(obj, "mime_type", None) or "").startswith("video/"):
+        return False
+    from storage.transcoding_helper import enqueue_transcoding
+    queued = enqueue_transcoding(obj.id, res.path)
+    if queued:
+        logger.info("reference object %s changed: HLS queued again", obj.id)
+    return queued
+
+
+# A stream that notices a changed file (source_for_stream) brings the object
+# in line after the response (hls_zugang). One run per object at a time, and
+# the same file state at most once per cool-down: nginx asks for every
+# segment, and an unreadable file would otherwise be re-hashed on each.
+_REFRESH_COOLDOWN_S = 600
+_refresh_lock = threading.Lock()
+_refresh_running: set = set()
+_refresh_done: dict = {}
+
+
+def refresh_after_stream(obj_id: int, state: tuple, *, session_factory=None,
+                         clock: Callable[[], float] = time.monotonic) -> Optional[CheckResult]:
+    """check() one reference whose file looked changed while streaming; renew
+    its HLS if the bytes are new. None if skipped (already running or done)."""
+    now = clock()
+    key = (obj_id, state)
+    with _refresh_lock:
+        if obj_id in _refresh_running or _refresh_done.get(key, 0) > now:
+            return None
+        _refresh_running.add(obj_id)
+        if len(_refresh_done) > 5000:
+            _refresh_done.clear()
+    try:
+        if session_factory is None:
+            from database import SessionLocal as session_factory
+        from models import StorageObject
+        db = session_factory()
+        try:
+            obj = db.get(StorageObject, obj_id)
+            if obj is None:
+                return None
+            res = check(obj, db, resolve=path_at_read)
+            renew_hls_if_changed(obj, res)
+            return res
+        finally:
+            db.close()
+    except Exception:
+        logger.exception("refresh of reference object %s after stream failed", obj_id)
+        raise
+    finally:
+        with _refresh_lock:
+            _refresh_running.discard(obj_id)
+            _refresh_done[key] = clock() + _REFRESH_COOLDOWN_S

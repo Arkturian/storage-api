@@ -4,6 +4,7 @@ Celery tasks for video transcoding
 
 import logging
 from pathlib import Path
+from typing import Optional
 from celery import Task
 from .base import BaseStorageTask
 
@@ -15,7 +16,28 @@ class TranscodingTask(BaseStorageTask):
     pass
 
 
-def _process_video_transcoding_impl(storage_object_id: int) -> dict:
+def _reference_source_problem(source_path: Optional[str]) -> Optional[str]:
+    """Why a reference's handed-over source may not be read, or None.
+
+    Checked again here because time passes between enqueue and the run: the
+    path must still be absolute, free of symlinks (resolves to itself) and a
+    regular file."""
+    if not source_path:
+        return "reference without a checked source path"
+    p = Path(source_path)
+    if not p.is_absolute():
+        return "reference source path is not absolute"
+    try:
+        if p.resolve(strict=True) != p:
+            return "reference source path is a symlink now"
+        if not p.is_file():
+            return "reference source is not a regular file"
+    except (OSError, RuntimeError):
+        return "reference source file is missing"
+    return None
+
+
+def _process_video_transcoding_impl(storage_object_id: int, source_path: Optional[str] = None) -> dict:
     """
     Process video transcoding for a storage object
 
@@ -56,8 +78,19 @@ def _process_video_transcoding_impl(storage_object_id: int) -> dict:
 
         # Get file path
         # Construct path based on storage mode
-        if storage_obj.storage_mode == "reference" and storage_obj.reference_path:
-            source_path = Path(storage_obj.reference_path)
+        if storage_obj.storage_mode == "reference":
+            # Projekt 67 / I7: storage-api checked the reference against its
+            # roots (references.path_at_read) and passed the real file. The
+            # worker has no reference roots and never reads reference_path on
+            # its own: without a checked path there is nothing to transcode.
+            problem = _reference_source_problem(source_path)
+            if problem:
+                logger.error(f"❌ Reference {storage_object_id} not transcoded: {problem}")
+                storage_obj.transcoding_status = "failed"
+                storage_obj.transcoding_error = problem
+                db.commit()
+                return {"success": False, "error": problem}
+            source_path = Path(source_path)
         elif storage_obj.storage_mode == "external":
             logger.error(f"❌ Cannot transcode external storage object {storage_object_id}")
             storage_obj.transcoding_status = "failed"
@@ -86,10 +119,10 @@ def _process_video_transcoding_impl(storage_object_id: int) -> dict:
             db.commit()
             return {"success": False, "error": f"Source file not found: {source_path}"}
 
-        # Create output directory
-        # Output goes to: uploads/media/{tenant}/{object_key_without_ext}_transcoded/
-        base_key = storage_obj.object_key.rsplit(".", 1)[0]  # Remove extension
-        output_dir = source_path.parent / f"{base_key}_transcoded"
+        # Output goes to: uploads/media/{tenant}/{object_key_without_ext}_transcoded/,
+        # for references too — never next to the original (Projekt 67 / I7).
+        from storage.transcoding_helper import hls_output_dir
+        output_dir = hls_output_dir(storage_obj)
         output_dir.mkdir(parents=True, exist_ok=True)
 
         logger.info(f"📂 Source: {source_path}")
@@ -142,7 +175,7 @@ from celery_app import app
     time_limit=3600,  # 1 hour hard limit
     soft_time_limit=3300,  # 55 minutes soft limit
 )
-def process_video_transcoding(self, storage_object_id: int) -> dict:
+def process_video_transcoding(self, storage_object_id: int, source_path: Optional[str] = None) -> dict:
     """
     Celery task for video transcoding
 
@@ -153,7 +186,7 @@ def process_video_transcoding(self, storage_object_id: int) -> dict:
         dict: Result with success status
     """
     try:
-        return _process_video_transcoding_impl(storage_object_id)
+        return _process_video_transcoding_impl(storage_object_id, source_path)
     except Exception as exc:
         logger.error(f"Transcoding task failed for object {storage_object_id}: {exc}")
         # Retry on failure

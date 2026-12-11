@@ -19,6 +19,63 @@ except ImportError:
     logging.warning("Transcoding package not available")
 
 
+def _tenant_of(storage_obj) -> str:
+    return (getattr(storage_obj, "tenant_id", None)
+            or (getattr(storage_obj, "metadata_json", None) or {}).get("tenant_id")
+            or "arkturian")
+
+
+def _base_key(storage_obj) -> str:
+    return storage_obj.object_key.rsplit(".", 1)[0]
+
+
+def hls_dir_name(storage_obj) -> str:
+    return f"{_base_key(storage_obj)}_transcoded"
+
+
+def hls_output_dir(storage_obj) -> Path:
+    """Where the HLS of an object lives: always in storage's own upload tree,
+    for copies and references alike (Projekt 67 / I7). The same tenant and
+    stem as hls_url_for(), so nginx and hls_zugang find it. Before, a
+    reference's HLS went next to the original (a foreign, read-only folder)."""
+    return Path(settings.STORAGE_UPLOAD_DIR) / "media" / _tenant_of(storage_obj) / hls_dir_name(storage_obj)
+
+
+def hls_url_for(storage_obj) -> str:
+    return f"{settings.VOD_BASE_URL}/media/{_tenant_of(storage_obj)}/{hls_dir_name(storage_obj)}/master.m3u8"
+
+
+def enqueue_transcoding(storage_object_id: int, source_path: Optional[Path] = None) -> bool:
+    """Mark the object queued and hand it to the transcoding queue. False if
+    transcoding is off. `source_path` is the CHECKED file of a reference
+    (references.path_at_read in storage-api): the worker does not carry the
+    reference roots, so it must not resolve reference_path itself."""
+    from datetime import datetime, timezone
+    from database import SessionLocal
+    from models import StorageObject
+
+    if not TranscodingHelper.is_enabled():
+        return False
+    db_session = SessionLocal()
+    try:
+        obj = db_session.get(StorageObject, storage_object_id)
+        if obj is None or not TranscodingHelper.should_transcode(obj.mime_type):
+            return False
+        obj.transcoding_status = "queued"
+        md = dict(obj.metadata_json or {})
+        md["transcoding_queued_at"] = datetime.now(timezone.utc).isoformat()
+        obj.metadata_json = md
+        db_session.commit()
+    finally:
+        db_session.close()
+    from tasks.transcoding import process_video_transcoding
+    if source_path is None:
+        process_video_transcoding.delay(storage_object_id)
+    else:
+        process_video_transcoding.delay(storage_object_id, source_path=str(source_path))
+    return True
+
+
 class TranscodingHelper:
     """Helper class for video transcoding integration"""
 
@@ -167,10 +224,7 @@ class TranscodingHelper:
                         hls_master = output_dir / "master.m3u8"
                         if hls_master.exists():
                             # Construct public URL for HLS master playlist using VOD_BASE_URL
-                            tenant_id = getattr(storage_obj, "tenant_id", None) or (storage_obj.metadata_json or {}).get("tenant_id") or "arkturian"
-                            base_key = storage_obj.object_key.rsplit(".", 1)[0]  # Remove .mp4 extension
-                            vod_base = settings.VOD_BASE_URL
-                            storage_obj.hls_url = f"{vod_base}/media/{tenant_id}/{base_key}_transcoded/master.m3u8"
+                            storage_obj.hls_url = hls_url_for(storage_obj)
                             logging.info(f"   HLS URL set to: {storage_obj.hls_url}")
 
                         db_session.commit()
@@ -290,10 +344,7 @@ class TranscodingHelper:
                                 storage_obj.transcoding_error = None
 
                                 # Set HLS URL
-                                tenant_id = getattr(storage_obj, "tenant_id", None) or (storage_obj.metadata_json or {}).get("tenant_id") or "arkturian"
-                                base_key = storage_obj.object_key.rsplit(".", 1)[0]
-                                vod_base = settings.VOD_BASE_URL
-                                storage_obj.hls_url = f"{vod_base}/media/{tenant_id}/{base_key}_transcoded/master.m3u8"
+                                storage_obj.hls_url = hls_url_for(storage_obj)
 
                                 db_session.commit()
                                 logging.info(f"✅ Transcoding completed!")

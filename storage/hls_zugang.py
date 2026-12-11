@@ -10,6 +10,11 @@ for every .m3u8/.ts request (`auth_request`) and serves only on 200:
                                             for exactly this object
   * unknown, tombstoned, expired, blocked
     or encrypted                          → 403
+  * reference whose original was deleted,
+    renamed or left the allowed roots     → 403 (Projekt 67 / I7)
+
+A reference whose original changed is served, and brought in line after the
+response (new checksum, HLS queued again from the checked file).
 
 The token sits in the path (`…/hs/<token>/media/<tenant>/<dir>/…`, see
 signing.sign_hls), so relative references inside the playlists inherit it.
@@ -35,13 +40,13 @@ import time
 from pathlib import Path
 from typing import Optional, Tuple
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, Request
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
 from database import get_db
 from models import StorageObject
-from storage import grant_restrict, link_sitzung, signing
+from storage import grant_restrict, link_sitzung, references, signing
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -100,17 +105,32 @@ def _objekt_ids(db: Session, tenant: str, verzeichnis: str) -> Tuple[int, ...]:
     return result
 
 
-def _bedienbar(obj) -> bool:
+def _bedienbar(obj, geaendert: Optional[list] = None) -> bool:
     """Same gate as every read path (_check_presence_and_privacy): tombstoned,
     expired and abuse-blocked objects are not served, signed or not; an
-    encrypted object never has a plaintext HLS."""
+    encrypted object never has a plaintext HLS. A reference whose file was
+    deleted, or left the allowed roots, is not served either (Projekt 67 / I7);
+    one whose file changed is noted in `geaendert` as (id, (mtime_ns, size))."""
     from storage.routes import _ist_abgelaufen
-    return not (obj.tombstoned_at is not None or _ist_abgelaufen(obj)
-                or getattr(obj, "abuse_status", None) == "hit" or getattr(obj, "encrypted", False))
+    if (obj.tombstoned_at is not None or _ist_abgelaufen(obj)
+            or getattr(obj, "abuse_status", None) == "hit" or getattr(obj, "encrypted", False)):
+        return False
+    src = references.source_for_stream(obj)
+    if src.blocked:
+        return False
+    if src.changed and geaendert is not None and src.path is not None:
+        try:
+            st = src.path.stat()
+            geaendert.append((obj.id, (st.st_mtime_ns, st.st_size)))
+        except OSError:
+            pass  # gone between the two stats: the next request sees it as missing
+    return True
 
 
-def entscheiden(db: Session, uri: str, now: Optional[float] = None) -> Tuple[int, str]:
-    """(status, reason) for one nginx subrequest. 200 serves, 403 refuses."""
+def entscheiden(db: Session, uri: str, now: Optional[float] = None,
+                geaendert: Optional[list] = None) -> Tuple[int, str]:
+    """(status, reason) for one nginx subrequest. 200 serves, 403 refuses.
+    References whose file changed are appended to `geaendert`."""
     m = PFAD_RE.search(uri or "")
     if not m or ".." in uri or "%" in uri:
         return 403, "pfad"
@@ -118,7 +138,7 @@ def entscheiden(db: Session, uri: str, now: Optional[float] = None) -> Tuple[int
     objs = db.query(StorageObject).filter(StorageObject.id.in_(ids)).all() if ids else []
     if not objs:
         return 403, "unbekannt"
-    live = [o for o in objs if _bedienbar(o)]
+    live = [o for o in objs if _bedienbar(o, geaendert)]
     if not live:
         return 403, "gesperrt"
     tok = m["tok"]
@@ -157,6 +177,13 @@ def url_fuer(obj, url: Optional[str], sitzung: Optional[str] = None,
 
 @router.get("/hls-zugang", include_in_schema=False)
 def hls_zugang(request: Request, db: Session = Depends(get_db)):
-    """nginx auth_request target. Reads X-Original-URI ($uri); never a body."""
-    status, grund = entscheiden(db, request.headers.get("x-original-uri", ""))
-    return Response(status_code=status, headers={"X-HLS-Zugang": grund})
+    """nginx auth_request target. Reads X-Original-URI ($uri); never a body.
+    A reference whose file changed is brought in line after the response
+    (new checksum, new HLS); the request itself never hashes."""
+    geaendert: list = []
+    status, grund = entscheiden(db, request.headers.get("x-original-uri", ""), geaendert=geaendert)
+    tasks = BackgroundTasks()
+    for obj_id, state in geaendert:
+        tasks.add_task(references.refresh_after_stream, obj_id, state)
+    return Response(status_code=status, headers={"X-HLS-Zugang": grund},
+                    background=tasks if geaendert else None)

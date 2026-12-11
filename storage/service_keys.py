@@ -77,6 +77,8 @@ SUPPORTED = {
     # #5611: the theme writer (MCP gateway) and reader (markdown-api) of an instance.
     route_profiles.PDF_THEMES_SCHREIBER: ProfileRule(scope_required=False, scopes_allowed=False),
     route_profiles.PDF_THEMES_LESER: ProfileRule(scope_required=False, scopes_allowed=False),
+    # Projekt 67 / I7: cloud-api's onboarding registers a customer's Drive view as root.
+    route_profiles.REFERENZ_WURZELN: ProfileRule(scope_required=False, scopes_allowed=False),
     route_profiles.CHAT_SIGNER: ProfileRule(scope_required=True, scopes_allowed=True,
                                             wildcard_kinds=frozenset({"chat"}),
                                             publish_kinds=frozenset({"chat"}),
