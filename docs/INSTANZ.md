@@ -211,6 +211,7 @@ Zuletzt geprobt: 01.12.2026 auf arkserver. Zurück auf a6b2f85 um 01:30:30Z, Hea
 - **410 `reference_missing`:** Die Kennung fehlt in einer vollständig gelesenen Sicht. Das gilt auch, wenn die Datei in eine andere Sicht gewandert ist oder unter dem alten Namen eine andere Datei liegt.
 - **503:** Die Sicht ist nicht eingehängt oder ein Ordner darin nicht lesbar.
 - Als fehlend markiert wird erst nach einem zweiten vollständigen Durchlauf.
+- **Der Pfad bleibt intern (#6488):** Ohne Anmeldung und mit dem Schlüssel eines fremden Mandanten nennen Objektangaben und Listen keinen absoluten `reference_path`, keine Sicht und keinen Ordner aus dem Drive. Relative `reference_path` (Beschriftung aus Abgleich-Skripten) bleiben sichtbar.
 - Referenzen außerhalb der Sichten haben keine Kennung und bleiben am Pfad.
 - **Rückweg:** voriger Commit, keine Migration. Der alte Code liest am gespeicherten Pfad weiter und antwortet nach einem Umbenennen mit 404 `file_missing`.
 

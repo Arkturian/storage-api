@@ -6434,6 +6434,23 @@ def _strip_owner_for_anonymous(response_obj):
     response_obj.owner_email = None
     response_obj.owner_user_id = None
     response_obj.origin_tenant = None
+    return _strip_location_for_strangers(response_obj)
+
+
+# Where a file lies on this host or in its owner's Drive.
+_INTERNAL_CONTEXT_KEYS = ("file_path", "binding", "upstream")
+
+
+def _strip_location_for_strangers(response_obj):
+    """A public file is public, the folder it comes from is not (#6488): an
+    absolute path names accounts, customers and their folders. A relative
+    reference_path is only a label its uploader chose (#3043) and stays."""
+    if (response_obj.reference_path or "").startswith("/"):
+        response_obj.reference_path = None
+    response_obj.upstream_name = None
+    ctx = response_obj.ai_context_metadata
+    if isinstance(ctx, dict):
+        response_obj.ai_context_metadata = {k: v for k, v in ctx.items() if k not in _INTERNAL_CONTEXT_KEYS}
     return response_obj
 
 
@@ -6583,6 +6600,9 @@ def get_object_metadata(
 
     if current_user is None:
         _strip_owner_for_anonymous(response_obj)
+    elif (obj.owner_user_id != current_user.id and obj.tenant_id != tenant_id
+            and not granted and not _is_privileged_admin(current_user, db)):
+        _strip_location_for_strangers(response_obj)  # tenant keys ship in browser bundles (#2998)
     return response_obj
 
 
