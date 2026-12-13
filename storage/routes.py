@@ -637,7 +637,6 @@ from storage.service import generic_storage, bulk_delete_objects, GenericStorage
 from storage.external_proxy import fetch_external_file, external_cache
 from storage.url_builder import build_share_url, build_storage_urls, get_base_url_from_request, with_public_prefix
 from storage import abuse_check as _abuse  # #3329 (c)
-from storage import opencloud as _opencloud
 from storage import references as _references
 from admin import routes as admin_routes
 from tenancy.config import tenant_id_for_api_key, get_tenant_id, get_tenant_id_optional
@@ -4965,13 +4964,11 @@ def get_media_variant(
         if not _may_refresh:
             refresh = False
 
-    # OpenCloud reference (#2810): pick up an edit made in OpenCloud (new
-    # checksum, so a new ETag, derivatives dropped). A file that is not where
-    # the object points answers 404 file_missing, an unreadable one 503; the
-    # state itself only changes in the folder sync. Never deletes.
+    # Reference (#4561, OpenCloud #2810): a changed file gets a new checksum (so
+    # a new ETag) and fresh derivatives, one renamed or moved inside its Drive
+    # view is followed by its OpenCloud id (#6443), a vanished one answers 410
+    # instead of a bare 404. Never marks missing here, never deletes.
     if _references.is_path_reference(obj):
-        # Path reference (#4561): a changed file gets a new checksum and fresh
-        # derivatives, a vanished one answers 410 instead of a bare 404.
         _ref = _references.check(obj, db, resolve=_reference_path_at_read)
         if _ref.unreadable:
             raise HTTPException(status_code=503, detail={
@@ -4984,14 +4981,6 @@ def get_media_variant(
             raise HTTPException(status_code=410, detail={
                 "error": "referenced file is missing", "code": "reference_missing"})
         _references.renew_hls_if_changed(obj, _ref)  # Projekt 67 / I7: new bytes, new HLS
-    elif _opencloud.is_opencloud_object(obj):
-        _oc = _opencloud.refresh_reference(obj, db)
-        if _oc.unreadable:
-            raise HTTPException(status_code=503, detail={
-                "error": "file in OpenCloud is not readable for storage", "code": "file_unreadable"})
-        if _oc.missing:
-            raise HTTPException(status_code=404, detail={
-                "error": "file is missing in OpenCloud", "code": "file_missing"})
 
     if getattr(obj, "encrypted", False):
         return _serve_encrypted(

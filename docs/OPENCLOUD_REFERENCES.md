@@ -8,8 +8,8 @@ Konzept: Content-Post 5939, Produkt „Konzept: OpenCloud-Ordner als Quelle für
 - Neue Dateien werden zu `storage_mode=reference`-Objekten mit `opencloud_space_id` und `opencloud_file_id`. Die Datei-ID kommt aus dem xattr `user.oc.id` des Posix-Treibers.
 - Ändert sich eine Datei (mtime oder Größe), werden Prüfsumme und Größe neu berechnet und die Vorschauen verworfen. Damit ändert sich auch das ETag.
 - Eine verschobene oder umbenannte Datei wird über ihre Datei-ID im selben Space wiedergefunden.
-- Fehlt eine Datei, antwortet `/storage/media/{id}` mit 404 `file_missing`. Ist sie nicht lesbar (EACCES), antwortet es mit 503 `file_unreadable`. Den Zustand ändert die Route dabei nicht.
-- Als fehlend (`reference_state=missing`) markiert nur der Ordner-Abgleich, und nur, wenn er den ganzen Ordner lesen konnte. Ein Ordner ohne Leserecht ist ein Fehler dieses Laufs; in dem Lauf wird nichts als fehlend markiert. Gelöscht wird nie etwas. Kommt die Datei zurück, hängt der nächste Abgleich das Objekt wieder an.
+- Lesen läuft seit #6443 wie bei jeder Referenz (`storage/references.py`): `/storage/media/{id}` folgt einer umbenannten Datei sofort, nicht erst nach dem nächsten Abgleich. Fehlt sie, kommt 410 `reference_missing` (vorher 404 `file_missing`), ist sie nicht lesbar, 503 `reference_unreadable`. Als fehlend markiert die Route nie.
+- Als fehlend (`reference_state=missing`) markiert nur der Ordner-Abgleich, und nur, wenn er den ganzen Ordner zweimal lesen konnte und die Datei beide Male fehlte. Ein Ordner ohne Leserecht ist ein Fehler dieses Laufs; in dem Lauf wird nichts als fehlend markiert. Gelöscht wird nie etwas. Kommt die Datei zurück, hängt der nächste Abgleich das Objekt wieder an.
 
 ## Pflichtregel 8: Storage liest nur
 

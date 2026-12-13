@@ -10,8 +10,9 @@ for every .m3u8/.ts request (`auth_request`) and serves only on 200:
                                             for exactly this object
   * unknown, tombstoned, expired, blocked
     or encrypted                          → 403
-  * reference whose original was deleted,
-    renamed or left the allowed roots     → 403 (Projekt 67 / I7)
+  * reference whose original was deleted
+    or left the allowed roots             → 403 (Projekt 67 / I7); one renamed
+                                            inside its Drive view is followed (#6443)
 
 A reference whose original changed is served, and brought in line after the
 response (new checksum, HLS queued again from the checked file).
@@ -110,7 +111,8 @@ def _bedienbar(obj, geaendert: Optional[list] = None) -> bool:
     expired and abuse-blocked objects are not served, signed or not; an
     encrypted object never has a plaintext HLS. A reference whose file was
     deleted, or left the allowed roots, is not served either (Projekt 67 / I7);
-    one whose file changed is noted in `geaendert` as (id, (mtime_ns, size))."""
+    one whose file changed is noted in `geaendert` as
+    (id, (mtime_ns, size, path))."""
     from storage.routes import _ist_abgelaufen
     if (obj.tombstoned_at is not None or _ist_abgelaufen(obj)
             or getattr(obj, "abuse_status", None) == "hit" or getattr(obj, "encrypted", False)):
@@ -121,7 +123,7 @@ def _bedienbar(obj, geaendert: Optional[list] = None) -> bool:
     if src.changed and geaendert is not None and src.path is not None:
         try:
             st = src.path.stat()
-            geaendert.append((obj.id, (st.st_mtime_ns, st.st_size)))
+            geaendert.append((obj.id, (st.st_mtime_ns, st.st_size, str(src.path))))
         except OSError:
             pass  # gone between the two stats: the next request sees it as missing
     return True

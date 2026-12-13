@@ -67,6 +67,11 @@ def file_id(path: Path) -> Optional[str]:
     return _xattr(path, XATTR_ID)
 
 
+def space_id(root: Path) -> Optional[str]:
+    """Space id of a space root (or a view of one); None for a subfolder."""
+    return _xattr(root, XATTR_SPACE_ID)
+
+
 def views_root() -> Path:
     return Path(os.getenv("OPENCLOUD_VIEWS_ROOT", _DEFAULT_VIEWS_ROOT)).resolve()
 
@@ -373,7 +378,9 @@ async def sync_binding(binding: Binding, db, *, dry_run: bool = False) -> SyncRe
         seen.add(fid)
         obj = (db.query(StorageObject)
                .filter(StorageObject.opencloud_file_id == fid,
-                       StorageObject.tenant_id == binding.tenant_id)
+                       StorageObject.tenant_id == binding.tenant_id,
+                       # an agent may have registered the same file itself (#6443)
+                       StorageObject.collection_id == binding.collection_id)
                .first())
         if obj is None:
             if dry_run:
@@ -416,6 +423,15 @@ async def sync_binding(binding: Binding, db, *, dry_run: bool = False) -> SyncRe
                      StorageObject.opencloud_space_id == binding.space_id,
                      StorageObject.opencloud_file_id.isnot(None))
              .all())
+    stale = [obj for obj in stale if obj.opencloud_file_id not in seen]
+    if any(getattr(obj, "reference_state", None) != STATE_MISSING for obj in stale):
+        # A file moved during the walk, from a folder not yet read into one
+        # already read, is in neither. Only a second complete walk without it counts.
+        again: List[str] = []
+        seen |= {file_id(p) for p in iter_files(binding.path, again)}
+        if again:
+            report.errors.extend(again)
+            return report
     for obj in stale:
         if obj.opencloud_file_id in seen:
             continue

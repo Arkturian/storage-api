@@ -169,7 +169,7 @@ Zuletzt geprobt: 01.12.2026 auf arkserver. Zurück auf a6b2f85 um 01:30:30Z, Hea
 
 **Abhängigkeiten:**
 - Die Datei muss für den Dienstbenutzer der storage-api lesbar sein, auf P3 zum Beispiel über virtiofs, nur lesend.
-- OpenCloud-Ordner (#2810) laufen über `storage/opencloud.py`, nicht über diesen Weg.
+- OpenCloud-Ordner (#2810) registriert und prüft der Abgleich in `storage/opencloud.py`; gelesen werden sie auf demselben Weg wie hier.
 
 **Konfiguration** (dienstlokal, ohne Vorgabe im Code):
 
@@ -184,7 +184,7 @@ Zuletzt geprobt: 01.12.2026 auf arkserver. Zurück auf a6b2f85 um 01:30:30Z, Hea
 - **Leer oder nicht gesetzt heißt aus:** Registrieren ergibt 403 `reference_forbidden`.
 - **Drive-Bereiche eines Kunden (Projekt 67, seit 11.12.2026):** Die Wurzel ist FileSyncs schreibgeschützte bindfs-Sicht eines eigenen Projekt-Space, `<mandant>=/srv/opencloud-views/<binding>`, zum Beispiel `user-2a7bf30361d8=/srv/opencloud-views/mario-homepage`. Ein persönliches Laufwerk wird nie eingebunden.
   - Die Sicht braucht `mirror=www-data:storageapi:storageworker`. storage-api liefert aus, der HLS-Task liest als `storageworker`.
-  - Sie darf **nicht** `xattr-none` tragen: OpenCloud-Objekte erkennt storage-api an `user.oc.id`. Ohne die Kennung antworteten die Pilotobjekte am 11.12. mit 404 `file_missing`.
+  - Sie darf **nicht** `xattr-none` tragen: OpenCloud-Objekte erkennt storage-api an `user.oc.id`. Ohne die Kennung antworteten die Pilotobjekte am 11.12. mit 404 `file_missing` (seit #6443: 410 `reference_missing`).
   - Private Konten mit Verschlüsselungspflicht bekommen keine Referenzen (422 `privat_konto_unverschluesselt`).
   - Ein persönliches OpenCloud-Laufwerk (`…/storage/users/users`) ist nie eine Wurzel. Der Code verwirft es aus jeder Quelle, auch aus env (Projekt 67 / I7).
 - **Hinter dem MCP-Gateway** zählt der Mandant des Aufrufers (`X-Caller-Tenant`, geglaubt nur vom Gateway- bzw. Hauptschlüssel), nie der Schlüssel des Gateways selbst. Ein Agent bekommt also nie die Admin-Wurzeln. Beim Lesen gelten zusätzlich die Wurzeln des `origin_tenant` des Objekts.
@@ -204,6 +204,15 @@ Zuletzt geprobt: 01.12.2026 auf arkserver. Zurück auf a6b2f85 um 01:30:30Z, Hea
   - **Wurzel fehlt oder ist leer** (nicht eingehängt): 503 `reference_root_unavailable`;
   - **nicht lesbar:** 503 `reference_unreadable`.
 - `reference_state` (`ok`/`missing`) schreibt nur der Prüflauf. Ein nicht eingehängter Ordner sähe beim Lesen aus wie gelöscht.
+
+**Drive-Dateien an der Kennung (#6443):** Liegt die Datei in einer Sicht unter `OPENCLOUD_VIEWS_ROOT`, merkt sich das Objekt ihre OpenCloud-Kennung (`user.oc.id` → `opencloud_file_id`). Ältere Referenzen bekommen sie beim nächsten Lesen.
+- **Umbenannt oder verschoben** in derselben Sicht: Nummer, Link und HLS bleiben, der Pfad wird nachgezogen.
+- **Gesucht** wird nur, wenn die Datei nicht mehr am gespeicherten Pfad liegt, und nur in dieser einen Sicht. Ein Durchlauf beantwortet alle Fragen zu der Sicht für mindestens 15 Sekunden, auch die erfolglosen (`storage/drive_kennung.py`). Gemessen am 13.12.2026: 20.000 Dateien in gut 1 s.
+- **410 `reference_missing`:** Die Kennung fehlt in einer vollständig gelesenen Sicht. Das gilt auch, wenn die Datei in eine andere Sicht gewandert ist oder unter dem alten Namen eine andere Datei liegt.
+- **503:** Die Sicht ist nicht eingehängt oder ein Ordner darin nicht lesbar.
+- Als fehlend markiert wird erst nach einem zweiten vollständigen Durchlauf.
+- Referenzen außerhalb der Sichten haben keine Kennung und bleiben am Pfad.
+- **Rückweg:** voriger Commit, keine Migration. Der alte Code liest am gespeicherten Pfad weiter und antwortet nach einem Umbenennen mit 404 `file_missing`.
 
 **Onboarding-Aufruf (Projekt 67 / I7, mit I11/I12 abgestimmt):** Ein neuer Kunde bekommt bei FileSync (I11) einen eigenen Drive-Projektbereich und eine schreibgeschützte bindfs-Sicht. FileSyncs Skript gibt `{"mandant", "space_id", "sicht", "geaendert"}` aus. Danach trägt cloud-api (I12) die Sicht hier als Wurzel ein, ohne Neustart und ohne root:
 
@@ -231,7 +240,7 @@ Zuletzt geprobt: 01.12.2026 auf arkserver. Zurück auf a6b2f85 um 01:30:30Z, Hea
 - Die Ausgabe liegt immer unter `STORAGE_UPLOAD_DIR/media/<tenant>/<stamm>_transcoded`, nie im Ordner des Originals.
 - Die Sicht muss für `storageworker` lesbar sein (bindfs `mirror=…:storageworker`), wenn der Transkodierer im Worker liest. Mit `TRANSCODING_MODE=remote` schickt der Worker die Datei an die transcoding-api.
 - **KI:** Die Vorgabe ist `ai_mode=none`, das kostet nichts. Eine Analyse liest dieselbe geprüfte Datei. Für Aufrufer hinter dem Gateway gilt weiter das Recht `storage:ki:analyse` (#4763).
-- **Original gelöscht, umbenannt oder aus den Wurzeln heraus:** `/storage/hls-zugang` sperrt den Stream (403), `/storage/media` antwortet mit 410. Eine nicht eingehängte Wurzel und EACCES sperren nicht. Bei 410 registriert man neu.
+- **Original gelöscht oder aus den Wurzeln heraus:** `/storage/hls-zugang` sperrt den Stream (403), `/storage/media` antwortet mit 410. Umbenennen in einer Drive-Sicht unterbricht nichts (#6443). Eine nicht eingehängte Wurzel und EACCES sperren nicht. Bei 410 registriert man neu.
 - **Ausgerollt am Kern:** 11.12.2026, 65c1b5e. Rückweg geprobt am 11.12.2026: zurück auf ded96e6 um 20:03:31Z, Health grün 20:03:36Z; wieder vor auf 65c1b5e um 20:03:41Z, Health grün 20:03:48Z; die vier Worker beide Male aktiv. Das Drop-in mit `STORAGE_REFERENCE_ROOTS_DIR`/`…_PARENTS` bleibt beim Zurückgehen stehen, der alte Code ignoriert es.
 - **Original geändert:** Beim nächsten Abspielen gleicht eine Hintergrundaufgabe in storage-api nach der Antwort ab. Bei neuen Bytes gibt es eine neue Checksumme und HLS wird neu eingereiht, ebenso beim Lesen über `/storage/media` und im Prüflauf. Das alte HLS spielt weiter, bis das neue fertig ist. Eine neue KI-Analyse startet dabei nicht.
 

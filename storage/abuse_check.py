@@ -140,8 +140,9 @@ def _source_path(obj) -> Path:
     from storage.service import generic_storage
     p = Path(generic_storage.absolute_path_for_key(obj.object_key, obj.tenant_id))
     if getattr(obj, "storage_mode", None) == "reference" and getattr(obj, "reference_path", None):
-        p = Path(obj.reference_path)
-    if not p.is_file():
+        from storage import references
+        p = references.path_at_read(obj)  # checked against the roots, follows a moved Drive file
+    if p is None or not p.is_file():
         raise CheckUnavailable("file missing")
     return p
 

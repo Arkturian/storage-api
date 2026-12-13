@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Check every path reference against its file (#4561).
 
-For each reference object (absolute reference_path, not OpenCloud) it compares
+For each reference object (absolute reference_path) it compares
 the file with the stored baseline, like a read through /storage/media would:
 
 * changed   — new bytes: checksum updated, derivatives dropped, reference_changed_at set,
               a video is transcoded again from the checked file
 * missing   — the file is gone: reference_state="missing" (the object stays)
+* moved     — renamed or moved inside its Drive view: the object follows (#6443)
 * restored  — a missing file is back: reference_state="ok"
 * skipped   — its root is absent or empty (an unmounted share looks like a
               deleted folder), or it lies under no allowed root
@@ -33,21 +34,21 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 with contextlib.redirect_stdout(sys.stderr):
     from database import SessionLocal  # noqa: E402
     from models import StorageObject  # noqa: E402
-    from storage import references  # noqa: E402
+    from storage import drive_kennung, references  # noqa: E402
 
 
 def run(db, *, tenant=None, limit=None, out=sys.stdout) -> dict:
     q = db.query(StorageObject).filter(StorageObject.storage_mode == "reference",
-                                       StorageObject.reference_path.like("/%"),
-                                       StorageObject.opencloud_file_id.is_(None))
+                                       StorageObject.reference_path.like("/%"))
     if tenant:
         q = q.filter(StorageObject.tenant_id == tenant)
     q = q.order_by(StorageObject.id)
     if limit:
         q = q.limit(limit)
-    summary = {"checked": 0, "ok": 0, "changed": 0, "missing": 0, "restored": 0,
+    summary = {"checked": 0, "ok": 0, "changed": 0, "missing": 0, "restored": 0, "moved": 0,
                "skipped": 0, "unreadable": 0, "refused": 0}
     present: dict = {}
+    confirmed: set = set()
     for obj in q.yield_per(200):
         summary["checked"] += 1
         root = references.root_of(obj)
@@ -61,12 +62,19 @@ def run(db, *, tenant=None, limit=None, out=sys.stdout) -> dict:
                 status, reason = "skipped", "root absent or empty"
             else:
                 reason = None
-                res = references.check(obj, db, resolve=references.path_at_read, mark_missing=True)
+                res = references.check(obj, db, resolve=references.path_at_read)
+                if res.missing:
+                    # Read the view once more before believing it: a file may
+                    # have moved between folders while the first walk ran.
+                    if obj.opencloud_file_id and root not in confirmed:
+                        drive_kennung.suche.vergessen(root)
+                        confirmed.add(root)
+                    res = references.check(obj, db, resolve=references.path_at_read, mark_missing=True)
                 references.renew_hls_if_changed(obj, res)  # Projekt 67 / I7
                 status = ("unreadable" if res.unreadable else "skipped" if res.root_unavailable else
                           "missing" if res.missing else
                           "refused" if res.refused else "restored" if res.restored else
-                          "changed" if res.changed else "ok")
+                          "changed" if res.changed else "moved" if res.moved else "ok")
         summary[status] += 1
         if status != "ok":
             line = {"id": obj.id, "tenant": obj.tenant_id, "status": status}

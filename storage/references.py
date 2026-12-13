@@ -17,9 +17,14 @@ move or vanish behind storage's back. This module keeps the object honest:
 * A file storage may not read (EACCES) is ``unreadable``: an error of this
   read, never a state change.
 
-Without a file id a moved file looks the same as a deleted one; that is a
-known limit. OpenCloud objects (#2810) keep their own logic in
-``storage.opencloud`` (they follow a move through the file id).
+* A file in an OpenCloud view carries an id (``user.oc.id``) that survives a
+  rename or a move. The object keeps it (``opencloud_file_id``) and follows its
+  file inside that view (#6443, ``storage.drive_kennung``). There the id
+  decides, not the path: another file under the old name is not this object's.
+  Elsewhere (shares, sync folders) a moved file looks like a deleted one.
+
+Objects the folder sync registered (#2810, ``storage.opencloud``) are read the
+same way; the sync itself only adds, updates and marks them missing.
 
 Which paths may be read at all is decided by the caller's ``resolve``
 (``routes._reference_path_at_read``: allowed roots, symlink check).
@@ -37,8 +42,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Optional
 
-from storage import opencloud
-from storage.opencloud import STATE_MISSING, STATE_OK, _sha256_of, invalidate_derivatives, is_opencloud_object
+from storage import drive_kennung, opencloud
+from storage.opencloud import STATE_MISSING, STATE_OK, _sha256_of, invalidate_derivatives
 
 logger = logging.getLogger(__name__)
 
@@ -161,6 +166,21 @@ def read_roots_for(obj) -> list:
     return roots + [opencloud.views_root(), opencloud.projects_root()]
 
 
+def locate(obj) -> drive_kennung.Fund:
+    """Where the object's file lies now (not yet checked against the roots).
+
+    Without an id that is the stored path. With one it is the file that carries
+    the id: at the stored path, else wherever it went inside the same view."""
+    stored = Path(obj.reference_path)
+    kennung = getattr(obj, "opencloud_file_id", None)
+    if not kennung or opencloud.file_id(stored) == kennung:
+        return drive_kennung.Fund(stored)
+    sicht = drive_kennung.sicht_von(stored)
+    if sicht is None:
+        return drive_kennung.Fund(None)
+    return drive_kennung.suche.finden(sicht, kennung)
+
+
 def path_at_read(obj) -> Optional[Path]:
     """The real file behind obj.reference_path, or None (#3043, Befund 116).
 
@@ -173,8 +193,11 @@ def path_at_read(obj) -> Optional[Path]:
     # their manifest by it); resolving it would depend on the service's cwd.
     if not obj.reference_path or not Path(obj.reference_path).is_absolute():
         return None
+    found = locate(obj).path
+    if found is None:
+        return None
     try:
-        real = Path(obj.reference_path).resolve(strict=True)
+        real = found.resolve(strict=True)
     except (OSError, RuntimeError):
         return None
     try:
@@ -191,8 +214,14 @@ def path_at_read(obj) -> Optional[Path]:
 
 
 def root_of(obj) -> Optional[Path]:
-    """The allowed root the stored (unresolved) path lies under, if any."""
+    """The allowed root the stored (unresolved) path lies under, if any.
+
+    Under the OpenCloud views it is the single view: their common parent is
+    never empty, so it says nothing about one view that is not mounted."""
     stored = Path(obj.reference_path)
+    sicht = drive_kennung.sicht_von(stored)
+    if sicht is not None:
+        return sicht
     for root in read_roots_for(obj):
         if stored == root or root in stored.parents:
             return root
@@ -209,18 +238,19 @@ class CheckResult:
     changed: bool = False
     missing: bool = False
     restored: bool = False
+    moved: bool = False
     unreadable: bool = False
     refused: bool = False
     root_unavailable: bool = False
 
 
 def is_path_reference(obj) -> bool:
-    """A reference by absolute path that is not an OpenCloud object.
+    """A reference by absolute path, with or without an OpenCloud id.
 
     A relative reference_path is only a label of copy-mode sync scripts."""
     path = getattr(obj, "reference_path", None)
     return (getattr(obj, "storage_mode", None) == "reference" and bool(path)
-            and Path(path).is_absolute() and not is_opencloud_object(obj))
+            and Path(path).is_absolute())
 
 
 def record_baseline(obj, db, *, commit: bool = True) -> bool:
@@ -235,8 +265,23 @@ def record_baseline(obj, db, *, commit: bool = True) -> bool:
     obj.reference_mtime_ns = st.st_mtime_ns
     obj.reference_size = st.st_size
     obj.reference_state = STATE_OK
+    remember_id(obj)
     if commit:
         db.commit()
+    return True
+
+
+def remember_id(obj) -> bool:
+    """Bind a reference under a view to the OpenCloud id of its file. True if it was bound now."""
+    if getattr(obj, "opencloud_file_id", None):
+        return False
+    stored = Path(obj.reference_path)
+    sicht = drive_kennung.sicht_von(stored)
+    kennung = opencloud.file_id(stored) if sicht is not None else None
+    if not kennung:
+        return False
+    obj.opencloud_file_id = kennung
+    obj.opencloud_space_id = opencloud.space_id(sicht)
     return True
 
 
@@ -255,6 +300,22 @@ def _probe(path: Path) -> str:
     return "present"
 
 
+def _absence(obj) -> str:
+    """Why path_at_read found nothing: 'gone', 'unreadable' or 'present' (but refused).
+
+    With an id only the id counts: a different file at the stored path is not
+    this object's, and an incompletely read view proves no deletion."""
+    stored = Path(obj.reference_path)
+    if not getattr(obj, "opencloud_file_id", None):
+        return _probe(stored)
+    found = locate(obj)
+    if found.path is not None:
+        return _probe(found.path)
+    if not found.vollstaendig or _probe(stored) == "unreadable":
+        return "unreadable"
+    return "gone"
+
+
 def check(obj, db, *, resolve: Callable[[object], Optional[Path]], now: Optional[Clock] = None,
           commit: bool = True, mark_missing: bool = False) -> CheckResult:
     """Bring a path reference in line with its file. See the module docstring."""
@@ -265,7 +326,7 @@ def check(obj, db, *, resolve: Callable[[object], Optional[Path]], now: Optional
     stored = Path(obj.reference_path)
     real = resolve(obj)
     if real is None:
-        state = _probe(stored)
+        state = _absence(obj)
         if state == "gone":
             root = root_of(obj)
             if root is None or not root_present(root):
@@ -293,7 +354,15 @@ def check(obj, db, *, resolve: Callable[[object], Optional[Path]], now: Optional
         return res
 
     was_missing = getattr(obj, "reference_state", None) == STATE_MISSING
-    dirty = False
+    dirty = remember_id(obj)
+    if getattr(obj, "opencloud_file_id", None) and opencloud.file_id(stored) != obj.opencloud_file_id:
+        # Renamed or moved inside its view: same object, same link. The shown
+        # name follows only if it was the file's name, not one the caller chose.
+        if obj.original_filename == stored.name:
+            obj.original_filename = real.name
+        obj.reference_path = str(real)
+        res.moved = dirty = True
+        logger.info("reference object %s followed its file inside the view", getattr(obj, "id", "?"))
     if obj.reference_mtime_ns is None or obj.reference_size is None:
         # Registered before #4561: take the baseline. Hash only if the size
         # already disagrees with the registration (cheap for large legacy files).
@@ -347,7 +416,7 @@ def root_present(root: Path) -> bool:
 @dataclass
 class StreamSource:
     blocked: bool = False      # the HLS of this object must not be served
-    changed: bool = False      # file differs from the baseline: run check() soon
+    changed: bool = False      # file differs from the baseline or moved: run check() soon
     path: Optional[Path] = None
 
 
@@ -364,10 +433,10 @@ def source_for_stream(obj) -> StreamSource:
         res.blocked = True
         return res
     if not is_path_reference(obj):
-        return res  # OpenCloud objects: the folder sync marks them missing
+        return res
     real = path_at_read(obj)
     if real is None:
-        state = _probe(Path(obj.reference_path))
+        state = _absence(obj)
         if state == "gone":
             root = root_of(obj)
             res.blocked = root is not None and root_present(root)
@@ -381,6 +450,9 @@ def source_for_stream(obj) -> StreamSource:
         return res
     if obj.reference_mtime_ns is not None and obj.reference_size is not None:
         res.changed = (st.st_mtime_ns, st.st_size) != (obj.reference_mtime_ns, obj.reference_size)
+    kennung = getattr(obj, "opencloud_file_id", None)
+    if kennung and opencloud.file_id(Path(obj.reference_path)) != kennung:
+        res.changed = True  # moved: check() stores the new path
     return res
 
 
