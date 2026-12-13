@@ -520,6 +520,14 @@ async def abgleichen(db, quelle: Quelle, *, client: Optional[Client] = None,
             frisch = (obj is not None and obj.reference_state == STATE_OK
                       and obj.upstream_version == e["version"] and objekt_datei(obj).is_file())
             if frisch:
+                if obj.transcoding_status is None:
+                    # never queued, e.g. because the queue was down in an earlier run
+                    try:
+                        _transkodieren(obj)
+                    except Exception as exc:
+                        db.rollback()
+                        logger.exception("upstream object %s not queued for HLS", obj.id)
+                        bericht.fehler.append(f"{e['id']}: {type(exc).__name__}: {exc}")
                 continue
             with tempfile.TemporaryDirectory(prefix="upstream-") as arbeit:
                 try:
@@ -533,6 +541,10 @@ async def abgleichen(db, quelle: Quelle, *, client: Optional[Client] = None,
                 except UpstreamFehler as exc:
                     db.rollback()
                     bericht.fehler.append(f"{e['id']}: {exc}")
+                except Exception as exc:  # one entry must not stop the album; the run still ends with an error
+                    db.rollback()
+                    logger.exception("upstream entry %s failed", e["id"])
+                    bericht.fehler.append(f"{e['id']}: {type(exc).__name__}: {exc}")
         im_album = {e["id"] for e in eintraege}
         for asset_id, obj in objekte.items():
             if asset_id not in im_album and obj.reference_state != STATE_ENTZOGEN:

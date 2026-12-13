@@ -240,6 +240,7 @@ Zuletzt geprobt: 01.12.2026 auf arkserver. Zurück auf a6b2f85 um 01:30:30Z, Hea
 - **Abgleich:** `storage-webseiten-sync.timer` (Spiegel unter `systemd/`), alle 5 Minuten, als `storageapi`. Er nutzt den Ordner-Abgleich aus `storage/opencloud.py`, Sammlung `webseite:<sicht>`, Mandant `DEFAULT_TENANT_ID`, Herkunft (`origin_tenant`) ist der Mandant der Zuordnung.
   - **Vorhandene Dateien:** öffentlich über die Missbrauchsprüfung, ohne KI. Videos bekommen HLS, unsigniert abspielbar.
   - **Neue Bytes:** werden erneut geprüft.
+  - **Scheitert eine Datei** (etwa weil die Warteschlange steht), laufen die übrigen weiter. Der Lauf endet mit Fehler, der nächste holt sie nach. Der Task geht per Namen in die Warteschlange (`transcoding_helper.enqueue_transcoding`), ohne das Paket `tasks` zu laden: Das öffnete die Vektordatenbank, daran brach am 13.12.2026 der erste echte Lauf ab.
   - **Gelöscht und unter gleichem Namen neu angelegt** (neue Kennung): Das alte Objekt übernimmt die Datei, der Link bleibt.
   - **Im Drive gelöscht:** nach zwei vollständigen Durchläufen 410 für alle, der Stream ist gesperrt.
   - **`art` entfernt:** Die Objekte werden beim nächsten Lauf privat. Eine nicht eingehängte Sicht ändert nichts.

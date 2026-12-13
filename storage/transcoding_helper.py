@@ -45,11 +45,20 @@ def hls_url_for(storage_obj) -> str:
     return f"{settings.VOD_BASE_URL}/media/{_tenant_of(storage_obj)}/{hls_dir_name(storage_obj)}/master.m3u8"
 
 
+TRANSCODING_TASK = "tasks.transcoding.process_video_transcoding"   # as registered in tasks/transcoding.py
+
+
 def enqueue_transcoding(storage_object_id: int, source_path: Optional[Path] = None) -> bool:
     """Mark the object queued and hand it to the transcoding queue. False if
     transcoding is off. `source_path` is the CHECKED file of a reference
     (references.path_at_read in storage-api): the worker does not carry the
-    reference roots, so it must not resolve reference_path itself."""
+    reference roots, so it must not resolve reference_path itself.
+
+    The task is sent by name. Importing the `tasks` package here would load
+    the AI tasks and open the vector database, which a sync run outside the
+    service has no business with and may not write (#6443, 13.12.2026). If the
+    queue refuses the task, the object gets its previous status back and the
+    error goes to the caller: "queued" always means it is in the queue."""
     from datetime import datetime, timezone
     from database import SessionLocal
     from models import StorageObject
@@ -61,6 +70,7 @@ def enqueue_transcoding(storage_object_id: int, source_path: Optional[Path] = No
         obj = db_session.get(StorageObject, storage_object_id)
         if obj is None or not TranscodingHelper.should_transcode(obj.mime_type):
             return False
+        previous = obj.transcoding_status
         obj.transcoding_status = "queued"
         md = dict(obj.metadata_json or {})
         md["transcoding_queued_at"] = datetime.now(timezone.utc).isoformat()
@@ -68,11 +78,20 @@ def enqueue_transcoding(storage_object_id: int, source_path: Optional[Path] = No
         db_session.commit()
     finally:
         db_session.close()
-    from tasks.transcoding import process_video_transcoding
-    if source_path is None:
-        process_video_transcoding.delay(storage_object_id)
-    else:
-        process_video_transcoding.delay(storage_object_id, source_path=str(source_path))
+    kwargs = {} if source_path is None else {"source_path": str(source_path)}
+    try:
+        from celery_app import app
+        app.send_task(TRANSCODING_TASK, args=(storage_object_id,), kwargs=kwargs)
+    except Exception:
+        db_session = SessionLocal()
+        try:
+            obj = db_session.get(StorageObject, storage_object_id)
+            if obj is not None and obj.transcoding_status == "queued":
+                obj.transcoding_status = previous
+                db_session.commit()
+        finally:
+            db_session.close()
+        raise
     return True
 
 

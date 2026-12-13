@@ -103,6 +103,11 @@ def env(tmp_path, monkeypatch):
         def task(*a, **kw):
             return lambda fn: fn
 
+        @staticmethod
+        def send_task(name, args=(), kwargs=None):
+            assert name == "tasks.transcoding.process_video_transcoding"
+            queued.append((tuple(args), dict(kwargs or {})))
+
     fake_app.app = _App()
     monkeypatch.setitem(sys.modules, "celery_app", fake_app)
     monkeypatch.delitem(sys.modules, "tasks.base", raising=False)

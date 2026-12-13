@@ -235,3 +235,42 @@ def test_abuse_hit_keeps_it_off_the_net(web, monkeypatch):
     _lauf(web)
     o = _alle(web)[0]
     assert o.is_public is False and _anonym(web, o.id).status_code == 403
+
+
+def test_queueing_a_video_never_loads_the_task_package(web, monkeypatch):
+    """Live 13.12.: importing `tasks` opened the vector database, which the
+    sync may not write. The run died and the video stayed "queued" for ever."""
+    sicht = _bereich(web, "kunde-web")
+    vid = sicht / "film.mp4"
+    _video(vid)
+    _mit_id(vid)
+    monkeypatch.setitem(sys.modules, "tasks", None)            # any import of it fails
+    monkeypatch.setitem(sys.modules, "tasks.transcoding", None)
+    out = _lauf(web)
+    assert out["bereiche"][0]["fehler"] == []
+    assert len(web["queued"]) == 1 and _alle(web)[0].transcoding_status == "queued"
+
+
+def test_queue_down_stops_no_other_file_and_is_made_up_for(web, monkeypatch):
+    sicht = _bereich(web, "kunde-web")
+    vid = sicht / "a-film.mp4"
+    _video(vid)
+    _mit_id(vid)
+    _datei(sicht, "z-text.txt", b"hallo")
+    app = sys.modules["celery_app"].app
+    echt = app.send_task
+
+    def kaputt(*a, **kw):
+        raise ConnectionError("broker down")
+
+    monkeypatch.setattr(type(app), "send_task", staticmethod(kaputt), raising=False)
+    out = _lauf(web)
+    film, text = _alle(web)
+    assert any("broker down" in f for f in out["bereiche"][0]["fehler"])
+    assert film.transcoding_status is None, "queued only if it is in the queue"
+    assert text.is_public and _anonym(web, text.id).status_code == 200
+    monkeypatch.setattr(type(app), "send_task", staticmethod(echt), raising=False)
+    out = _lauf(web)
+    assert out["bereiche"][0]["fehler"] == [] and len(web["queued"]) == 1
+    _lauf(web)
+    assert len(web["queued"]) == 1, "queued once, not on every run"

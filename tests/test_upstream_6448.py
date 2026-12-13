@@ -348,3 +348,15 @@ def test_withdrawn_video_blocks_its_stream(quelle, tmp_path):
     quelle["dienst"].album.clear()
     _abgleich(quelle)
     assert quelle["c"].get("/storage/hls-zugang", headers={"X-Original-URI": uri}).status_code == 403
+
+
+def test_video_is_queued_without_the_task_package(quelle, tmp_path, monkeypatch):
+    """Same cause as in the web page areas (#6443, live 13.12.)."""
+    roh = tmp_path / "v.mp4"
+    _mp4_mit_ort(roh)
+    quelle["dienst"].album[str(uuid.uuid4())] = {"version": "v1", "typ": "video", "name": "video-x.mp4",
+                                                 "daten": roh.read_bytes()}
+    monkeypatch.setitem(sys.modules, "tasks", None)
+    monkeypatch.setitem(sys.modules, "tasks.transcoding", None)
+    b = _abgleich(quelle)
+    assert b.fehler == [] and len(quelle["queued"]) == 1

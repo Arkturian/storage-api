@@ -170,8 +170,6 @@ def _uebernehmen(db, bereich: Bereich, tenant: str) -> List[int]:
 
 async def abgleichen(db, bereich: Bereich) -> Bericht:
     from models import StorageObject
-    from storage import abuse_check
-    from storage.transcoding_helper import enqueue_transcoding
 
     bericht = Bericht(bereich.name)
     tenant = os.getenv("DEFAULT_TENANT_ID", "arkturian")
@@ -189,33 +187,51 @@ async def abgleichen(db, bereich: Bereich) -> Bericht:
     bericht.entzogen = list(rep.missing)
     neue_bytes = set(rep.created) | set(rep.changed) | set(rep.restored) | set(bericht.uebernommen)
 
-    for obj in db.query(StorageObject).filter(StorageObject.collection_id == bereich.sammlung,
-                                              StorageObject.tenant_id == tenant):
-        if obj.origin_tenant != bereich.mandant:
-            obj.origin_tenant = bereich.mandant
-            db.commit()
-        if obj.reference_state == opencloud.STATE_MISSING:
-            continue   # stays public: everybody gets 410, the stream is blocked
-        if obj.id in neue_bytes and obj.abuse_status not in ("hit", "held"):
-            obj.abuse_status = None   # new bytes: the old verdict says nothing
-            db.commit()
-        if not obj.is_public or obj.id in neue_bytes:
-            md = dict(obj.metadata_json or {})
-            md.pop("private_media", None)
-            obj.metadata_json = md
-            db.commit()
-            if abuse_check.enforcing():
-                await abuse_check.request_public(db, obj, "webseite")
-            elif not obj.is_public:
-                obj.is_public = True
-                db.commit()
-            if obj.is_public:
-                bericht.oeffentlich.append(obj.id)
-        if obj.id in neue_bytes and (obj.mime_type or "").startswith("video/"):
-            quelle = references.path_at_read(obj)
-            if quelle is not None:
-                enqueue_transcoding(obj.id, quelle)
+    ids = [i for (i,) in db.query(StorageObject.id).filter(StorageObject.collection_id == bereich.sammlung,
+                                                           StorageObject.tenant_id == tenant)]
+    for oid in ids:
+        obj = db.get(StorageObject, oid)
+        try:
+            if await _veroeffentlichen(db, bereich, obj, neu=oid in neue_bytes):
+                bericht.oeffentlich.append(oid)
+        except Exception as exc:  # one object must not stop the area; the run still ends with an error
+            db.rollback()
+            logger.exception("web page file %s of %s failed", oid, bereich.name)
+            bericht.fehler.append(f"object {oid}: {type(exc).__name__}: {exc}")
     return bericht
+
+
+async def _veroeffentlichen(db, bereich: Bereich, obj, *, neu: bool) -> bool:
+    """Bring one object in line with its present file. True if it became public now."""
+    from storage import abuse_check
+    from storage.transcoding_helper import enqueue_transcoding
+
+    if obj.origin_tenant != bereich.mandant:
+        obj.origin_tenant = bereich.mandant
+        db.commit()
+    if obj.reference_state == opencloud.STATE_MISSING:
+        return False   # stays public: everybody gets 410, the stream is blocked
+    if neu and obj.abuse_status not in ("hit", "held"):
+        obj.abuse_status = None   # new bytes: the old verdict says nothing
+        db.commit()
+    veroeffentlicht = False
+    if not obj.is_public or neu:
+        md = dict(obj.metadata_json or {})
+        md.pop("private_media", None)
+        obj.metadata_json = md
+        db.commit()
+        if abuse_check.enforcing():
+            await abuse_check.request_public(db, obj, "webseite")
+        elif not obj.is_public:
+            obj.is_public = True
+            db.commit()
+        veroeffentlicht = bool(obj.is_public)
+    # no status yet: never queued, e.g. because the queue was down in an earlier run
+    if (obj.mime_type or "").startswith("video/") and (neu or obj.transcoding_status is None):
+        quelle = references.path_at_read(obj)
+        if quelle is not None:
+            enqueue_transcoding(obj.id, quelle)
+    return veroeffentlicht
 
 
 async def privat_ohne_bereich(db, aktiv: List[Bereich]) -> List[int]:
