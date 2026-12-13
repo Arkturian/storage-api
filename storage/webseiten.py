@@ -14,6 +14,8 @@ the objects follow their files by OpenCloud id, and then:
   a video is transcoded (no AI, ai_mode none);
 * a file deleted in the Drive is marked missing after two complete walks: 410
   for everybody, the stream is blocked;
+* what goes out carries neither place nor device (storage.metadaten): a file
+  that cannot be cleaned is not published;
 * a file deleted and created again under the same name (a new id) is taken
   over by the old object, so the link on the page keeps working;
 * an area that loses ``art: webseite`` (or its assignment) turns its objects
@@ -46,6 +48,17 @@ CACHE_SEKUNDEN = 300   # deleted in the Drive = off the net within minutes, also
 
 def ist_webseite(obj) -> bool:
     return str(getattr(obj, "collection_id", None) or "").startswith(PREFIX)
+
+
+def ausgelieferte_groesse(obj) -> Optional[int]:
+    """Size of the bytes GET sends (HEAD must agree); None if not known yet."""
+    from storage import metadaten
+    quelle = references.path_at_read(obj)
+    fertig = metadaten.fertige_datei(obj, quelle) if quelle is not None else None
+    try:
+        return fertig.stat().st_size if fertig is not None else None
+    except OSError:
+        return None
 
 
 @dataclass
@@ -215,6 +228,14 @@ async def _veroeffentlichen(db, bereich: Bereich, obj, *, neu: bool) -> bool:
         obj.abuse_status = None   # new bytes: the old verdict says nothing
         db.commit()
     veroeffentlicht = False
+    quelle = references.path_at_read(obj)
+    if quelle is not None and (not obj.is_public or neu):
+        from storage import metadaten
+        try:
+            metadaten.saubere_datei(obj, quelle)   # built now, not at the first visitor
+        except metadaten.BereinigungFehler:
+            _privat(db, obj)
+            raise
     if not obj.is_public or neu:
         md = dict(obj.metadata_json or {})
         md.pop("private_media", None)
@@ -228,7 +249,6 @@ async def _veroeffentlichen(db, bereich: Bereich, obj, *, neu: bool) -> bool:
         veroeffentlicht = bool(obj.is_public)
     # no status yet: never queued, e.g. because the queue was down in an earlier run
     if (obj.mime_type or "").startswith("video/") and (neu or obj.transcoding_status is None):
-        quelle = references.path_at_read(obj)
         if quelle is not None:
             enqueue_transcoding(obj.id, quelle)
     return veroeffentlicht

@@ -245,6 +245,11 @@ Zuletzt geprobt: 01.12.2026 auf arkserver. Zurück auf a6b2f85 um 01:30:30Z, Hea
   - **Gelöscht und unter gleichem Namen neu angelegt** (neue Kennung): Das alte Objekt übernimmt die Datei, der Link bleibt.
   - **Im Drive gelöscht:** nach zwei vollständigen Durchläufen 410 für alle, der Stream ist gesperrt.
   - **`art` entfernt:** Die Objekte werden beim nächsten Lauf privat. Eine nicht eingehängte Sicht ändert nichts.
+- **Ohne Aufnahmeort und Gerät (`storage/metadaten.py`):** Ausgeliefert werden Bilder und Videos ohne GPS, Seriennummern, Besitzername, XMP, Vorschau- und Anhangdaten. Ausrichtung und Farbprofil bleiben. Das Original im Drive bleibt unverändert.
+  - JPEG, PNG und WebP ohne neues Kodieren, HEIC, AVIF und TIFF neu geschrieben, Videos neu verpackt (auch GPS-Spuren von Actionkameras fallen weg).
+  - Steht nichts davon in der Datei, geht das Original hinaus. Sonst liegt die bereinigte Fassung im Zwischenspeicher des Storage, bei Videos in Originalgröße.
+  - Lässt sich eine Datei nicht bereinigen, wird sie nicht veröffentlicht und steht als Fehler im Bericht. Bei der Auslieferung kommt 503 `metadaten_nicht_entfernt`.
+  - Nicht abgedeckt: Angaben in Tondateien, PDF, Office, SVG und GIF.
 - **Browser:** `Cache-Control: public, max-age=300` statt 3600, damit Gelöschtes auch dort bald verschwindet.
 - **Grenze:** Eine Datei, die ein Agent schon vorher selbst registriert hat, bekommt im Webseiten-Bereich ein zweites, öffentliches Objekt. Das selbst registrierte bleibt privat.
 - **Rückweg:** voriger Commit. Der alte Code macht keine neuen Dateien öffentlich. Bereiche, die ihr `art` verlieren, stellt er aber auch nicht mehr privat. Deshalb vorher `art` entfernen und einen Lauf abwarten.

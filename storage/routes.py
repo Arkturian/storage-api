@@ -410,6 +410,16 @@ def _resolve_storage_object_path(obj: Any, refresh: bool = False) -> Path:
         real = _reference_path_at_read(obj)
         if real is not None:
             src_path = real
+            if _webseiten.ist_webseite(obj):
+                # #6443: a web page file goes out without place and device
+                from storage import metadaten
+                try:
+                    src_path = metadaten.saubere_datei(obj, real)
+                except metadaten.BereinigungFehler as exc:
+                    logging.getLogger(__name__).error("web page file %s not delivered: %s", obj.id, exc)
+                    raise HTTPException(status_code=503, detail={
+                        "error": "the file cannot be delivered without its metadata",
+                        "code": "metadaten_nicht_entfernt"})
 
     if not src_path or not src_path.exists():
         raise HTTPException(status_code=404, detail="File not accessible")
@@ -6448,6 +6458,8 @@ def _strip_location_for_strangers(response_obj):
     if (response_obj.reference_path or "").startswith("/"):
         response_obj.reference_path = None
     response_obj.upstream_name = None
+    if _webseiten.ist_webseite(response_obj):
+        response_obj.latitude = response_obj.longitude = None  # #6443: like the file itself
     ctx = response_obj.ai_context_metadata
     if isinstance(ctx, dict):
         response_obj.ai_context_metadata = {k: v for k, v in ctx.items() if k not in _INTERNAL_CONTEXT_KEYS}

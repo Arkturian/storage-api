@@ -521,8 +521,10 @@ async def storage_media_head_headers(request: Request, call_next):
                 _hls_x = _hls_zugang.url_fuer(obj, obj.hls_url, sitzung=_s if _head_signed else None)
                 if _hls_x:
                     headers["X-HLS-URL"] = _hls_x
-            if obj.file_size_bytes:
-                headers["Content-Length"] = str(obj.file_size_bytes)
+            from storage import webseiten as _webseiten
+            _groesse = _webseiten.ausgelieferte_groesse(obj) if _webseiten.ist_webseite(obj) else obj.file_size_bytes
+            if _groesse:
+                headers["Content-Length"] = str(_groesse)
             headers.setdefault("Cache-Control", _head_cache)
             _apply_cors_for_head(headers, request)
             return Response(
