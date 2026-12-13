@@ -246,6 +246,7 @@ Zuletzt geprobt: 01.12.2026 auf arkserver. Zurück auf a6b2f85 um 01:30:30Z, Hea
 - **Metadaten:** Bilder werden aus ihren Pixeln neu gebaut (kein EXIF, GPS, XMP, ICC), Videos ohne Metadaten neu verpackt. Nur H.264 bis 1080p wird angenommen. Der Name kommt neutral vom Dienst, sonst `foto-<id>`.
 - **studio aus:** Die Web-Fassung liegt am Kern, Seiten laufen weiter. Fehlt sie: 503 `upstream_unavailable` mit `Retry-After: 300`. Ein Entfernen aus dem Album wirkt erst, wenn studio wieder erreichbar ist; sofort wirkt es, wenn man das Objekt im Storage privat stellt.
 - **Rückweg:** voriger Commit; die Spalten `upstream_*` sind nur ergänzt. Ohne Code: Timer stoppen oder die `.json` entfernen, dann ruft niemand die Quelle ab, die Objekte bleiben im letzten Stand.
+- **Ausgerollt am Kern:** 13.12.2026, a770781 (mit #6443 Teil 1), Timer seit 10:27Z. Rückweg geprobt am 13.12.2026: zurück auf dedb2c7 um 10:26:29Z, Health grün 10:26:39Z; wieder vor auf a770781 um 10:26:44Z, Health grün 10:26:52Z; die vier Worker beide Male aktiv.
 
 **Videos als Referenz (HLS, Projekt 67 / I7):**
 - Registriert man ein Video als Referenz, entsteht HLS ohne Kopie des Originals. Die Quelle ist die geprüfte Datei (`references.path_at_read`: Wurzeln, Symlinks aufgelöst). storage-api gibt sie dem Task als `source_path` mit, denn der Celery-Worker hat keine Wurzel-Variablen. Der Task prüft noch einmal (absolut, kein Symlink, reguläre Datei).
