@@ -8761,6 +8761,13 @@ def backchannel_logout(
     return _logout_antwort(200, {"sitzung_beendet": True, "neu": neu})
 
 
+def _sign_public_media() -> bool:
+    """#6561: sign public files too. Set on customer instances whose nginx lets
+    /storage/media through only with sig= (written by the same customer-run
+    template as that vhost rule); the core hands out the stable bare URL."""
+    return os.getenv("STORAGE_SIGN_PUBLIC_MEDIA", "").strip() == "1"
+
+
 @router.post("/sign")
 def sign_media_links(
     payload: SignRequest,
@@ -8861,9 +8868,10 @@ def sign_media_links(
             items.append({"id": oid, "error": "abuse_blocked"}); continue
         md = o.metadata_json if isinstance(o.metadata_json, dict) else {}
         url = f"{base_url}/storage/media/{oid}"
-        if o.is_public and not md.get("private_media"):
+        public = bool(o.is_public and not md.get("private_media"))
+        if public and not _sign_public_media():
             items.append({"id": oid, "url": url, "signed": False, "public": True}); continue
-        if oid not in granted and not level_ok and not tenant_ok:
+        if not public and oid not in granted and not level_ok and not tenant_ok:
             items.append({"id": oid, "error": "not_granted"}); continue
         # #3230: only a key flagged may_sign_encrypted (cloud-api) mints links
         # for encrypted objects; the other signing keys of the tenant could
@@ -8873,7 +8881,7 @@ def sign_media_links(
         # #3230: an encrypted object's link lives at most 5 minutes.
         _ttl = min(payload.ttl, 300) if getattr(o, "encrypted", False) else payload.ttl
         min_ttl = min(min_ttl, _ttl)
-        if level_ok and _ttl >= 120:
+        if (level_ok or public) and _ttl >= 120:
             # #3329: personal/intern images are embedded over and over. Signing from the
             # start of the current minute gives the same URL for 60 s, so the
             # browser cache holds; the link still lives at least ttl-60 s.
@@ -8882,6 +8890,8 @@ def sign_media_links(
         else:
             s = _signing.sign(oid, _ttl, now=now, sitzung=sitzung)
         _item = {"id": oid, "url": f"{url}?{_signing.link_query(s)}", "signed": True}
+        if public:
+            _item["public"] = True  # #6561: signed only because this instance's web server wants sig=
         if level_ok:
             _item["visibility_level"] = level
             _item["tenant"] = o.tenant_id  # cloud-api checks personal against it too

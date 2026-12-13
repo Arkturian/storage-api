@@ -653,6 +653,15 @@ Die PDF-Themes einer Instanz liegen in der Collection `pdf-themes` (#5605, Entsc
 
 **Rückweg:** Revert, nur Code. Ein alter Stand kennt die Profile nicht, solche Schlüssel dürfen dort nichts; die Collection ist dann wieder offen wie jede andere.
 
+## Öffentliche Dateien signieren, wo nginx `sig=` verlangt (#6561)
+
+**Zweck:** Auf Kundeninstanzen lässt der vhost `/svc/storage/storage/media/<id>` nur mit `sig=` durch (`if ($arg_sig = "") { return 403; }`). `POST /storage/sign` gab für öffentliche Dateien bisher die nackte URL zurück; die bekam dort immer 403, und das Portal fragte endlos (#6366, ele 41–44).
+- **Konfiguration:** `STORAGE_SIGN_PUBLIC_MEDIA=1` in der Umgebung der storage-api. Er ist dienstlokal: Er bildet die Regel des eigenen nginx ab und gehört in dieselbe Vorlage des Kundenlaufs, die den vhost mit der `sig=`-Regel schreibt (Cloud-release). Am Kern bleibt er aus.
+- **Wirkung:** Mit Schalter signiert `/sign` auch öffentliche Dateien (`signed: true`, weiter `public: true`), ohne Grant. Auf die Minute gerundet, damit die URL 60 s gleich bleibt und der Browser-Cache hält. Alle anderen Regeln bleiben, also Mandant, Missbrauch, `private_media` mit Grant und die Verschlüsselung. Cache-Control richtet sich weiter nach dem Objekt.
+- **Prüfen:** `/sign` auf eine öffentliche Nummer gibt `signed: true`, und die URL geht über nginx mit 200. Ohne Schalter `signed: false` wie bisher. Tests: `tests/test_sign_public_6561.py`.
+- **Rückweg:** Schalter entfernen und storage-api neu starten, oder voriger Commit.
+- **Grenze:** Eine abgelaufene öffentliche Datei bekommt eine signierte URL, die die storage-api trotzdem mit 403 ablehnt (wie zuvor die nackte).
+
 ## HLS privater Videos nur signiert (#6125)
 
 nginx liefert Playlists und Segmente (`.m3u8`, `.ts`) direkt aus dem Upload-Verzeichnis. Bis #6125 prüfte es dabei nichts. Wer die HLS-Adresse eines privaten Videos kannte, spielte es ohne Anmeldung und ohne Ablauf ab. Jetzt fragt nginx vor jedem HLS-Abruf storage-api (`auth_request` auf `GET /storage/hls-zugang`, Code `storage/hls_zugang.py`) und liefert nur bei 200:
