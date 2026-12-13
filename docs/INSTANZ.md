@@ -235,6 +235,18 @@ Zuletzt geprobt: 01.12.2026 auf arkserver. Zurück auf a6b2f85 um 01:30:30Z, Hea
 - **Abbau:** cloud-api ruft zuerst `DELETE`, dann nimmt FileSync die Sicht weg (Tor „Löschen“, I14).
 - **Einrichten am Kern (einmal):** `install -d -o storageapi -g storageapi -m 0755 /etc/storage-api/referenz-wurzeln.d`, dazu das Drop-in, dann `daemon-reload` und Neustart.
 
+**Webseiten-Bereiche im Drive (#6443 Teil 2/3):** Was ein Kunde in den Webseiten-Bereich seines Projekts legt, ist zur Veröffentlichung bestimmt. Ein Agent muss dafür nichts tun.
+- **Kennzeichen:** In der root-eigenen Zuordnung der Sicht steht `"art": "webseite"`, geschrieben von FileSync (`kundenbereich`). Ohne das Feld bleibt der Bereich privat. Ein anderer Wert zählt als privat und wird gemeldet, ebenso eine Zuordnung, die nicht root gehört, für andere schreibbar ist oder eine andere Sicht nennt. Kein Aufruf und kein Schlüssel macht einen Bereich öffentlich.
+- **Abgleich:** `storage-webseiten-sync.timer` (Spiegel unter `systemd/`), alle 5 Minuten, als `storageapi`. Er nutzt den Ordner-Abgleich aus `storage/opencloud.py`, Sammlung `webseite:<sicht>`, Mandant `DEFAULT_TENANT_ID`, Herkunft (`origin_tenant`) ist der Mandant der Zuordnung.
+  - **Vorhandene Dateien:** öffentlich über die Missbrauchsprüfung, ohne KI. Videos bekommen HLS, unsigniert abspielbar.
+  - **Neue Bytes:** werden erneut geprüft.
+  - **Gelöscht und unter gleichem Namen neu angelegt** (neue Kennung): Das alte Objekt übernimmt die Datei, der Link bleibt.
+  - **Im Drive gelöscht:** nach zwei vollständigen Durchläufen 410 für alle, der Stream ist gesperrt.
+  - **`art` entfernt:** Die Objekte werden beim nächsten Lauf privat. Eine nicht eingehängte Sicht ändert nichts.
+- **Browser:** `Cache-Control: public, max-age=300` statt 3600, damit Gelöschtes auch dort bald verschwindet.
+- **Grenze:** Eine Datei, die ein Agent schon vorher selbst registriert hat, bekommt im Webseiten-Bereich ein zweites, öffentliches Objekt. Das selbst registrierte bleibt privat.
+- **Rückweg:** voriger Commit. Der alte Code macht keine neuen Dateien öffentlich. Bereiche, die ihr `art` verlieren, stellt er aber auch nicht mehr privat. Deshalb vorher `art` entfernen und einen Lauf abwarten.
+
 **Fotos aus einer vertrauenswürdigen Quelle (#6448, Projekt 72):** Ein Album auf studio (Immich, Lese-Dienst von GoogleFoto) ist die Freigabe für Webseiten. Das Original bleibt auf studio, am Kern liegt nur die Web-Fassung (Bild höchstens 2560 px, Video MP4 bis 1080p).
 - **Quelle:** `/etc/storage-api/upstreams.d/<name>.json`, root:root 0644, ausgerollt aus `agentos-betrieb`: `{"basis": "https://<host>", "schluessel": "credential:<name>", "mandant", "besitzer_id"}`. Nur https und nur der Host, kein Pfad. Eine Datei, die nicht root gehört oder für andere schreibbar ist, wird übergangen und gemeldet. Kein Aufruf kann eine Quelle anlegen. `storage_mode=upstream` im Upload ergibt 422 `storage_mode_ungueltig`.
 - **Schlüssel:** `/etc/storage-api/upstreams.d/<name>.bearer`, root:root 0600 (Cloud-Operator). Die Unit bekommt ihn per `LoadCredential=`, der Dienstbenutzer liest die Datei nie direkt.

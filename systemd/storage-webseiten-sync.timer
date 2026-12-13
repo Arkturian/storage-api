@@ -1,0 +1,10 @@
+[Unit]
+Description=storage-api: Webseiten-Bereiche alle 5 Minuten abgleichen (#6443)
+
+[Timer]
+OnBootSec=3min
+OnUnitInactiveSec=5min
+Unit=storage-webseiten-sync.service
+
+[Install]
+WantedBy=timers.target

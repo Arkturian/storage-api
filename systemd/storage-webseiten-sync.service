@@ -1,0 +1,34 @@
+# #6443 part 2/3 (Projekt 67): Drive areas whose root-owned assignment in
+# /etc/opencloud-views.d carries "art": "webseite" publish their files as public
+# references, through the abuse check; videos get HLS. Reads the read-only views.
+[Unit]
+Description=storage-api: Webseiten-Bereiche im Drive veröffentlichen (#6443)
+After=storage-api.service
+RequiresMountsFor=/var/lib/storage-api /mnt/backup-disk/uploads/storage
+
+[Service]
+Type=oneshot
+User=storageapi
+Group=storageapi
+SupplementaryGroups=storage-db www-data
+UMask=0002
+WorkingDirectory=/var/www/api-storage.arkturian.com
+EnvironmentFile=/etc/storage-api/secrets.env
+EnvironmentFile=-/etc/storage-api/ai-client.env
+Environment="PATH=/var/www/api-storage.arkturian.com/venv/bin:/usr/bin:/bin"
+Environment="DATABASE_URL=sqlite:////var/lib/storage-api/storage.db"
+Environment="STORAGE_UPLOAD_DIR=/mnt/backup-disk/uploads/storage"
+Environment="DEFAULT_TENANT_ID=arkserver"
+Environment="STORAGE_BASE_URL=https://api-storage.arkserver.arkturian.com"
+Environment="TRANSCODING_MODE=remote"
+Environment="AI_SCRATCH_DIR=/var/lib/storage-api-ai"
+Environment="ABUSE_CHECK_ENABLED=1"
+Environment="ABUSE_CHECK_MODE=scharf"
+Environment="OPENCLOUD_VIEWS_ROOT=/srv/opencloud-views"
+Environment="STORAGE_REFERENCE_VIEW_OWNERS_DIR=/etc/opencloud-views.d"
+ExecStart=/var/www/api-storage.arkturian.com/venv/bin/python -m storage.webseiten
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=30min
+NoNewPrivileges=yes
+PrivateTmp=yes

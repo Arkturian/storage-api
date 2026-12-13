@@ -1,0 +1,237 @@
+"""#6443 part 2/3: a Drive area marked "webseite" publishes itself.
+
+Through the real sync and main.app. The views are plain folders with the
+xattrs OpenCloud writes; the root-owned assignments are files of the test
+runner (its uid stands in for root), ismount is answered by the test.
+"""
+import asyncio
+import json
+import os
+import sys
+import uuid
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from test_referenz_hls_7281_i7 import _video, env  # noqa: E402,F401
+
+from models import StorageObject  # noqa: E402
+
+try:  # absent before: fail on behaviour, not on import
+    from storage import webseiten as W
+except ImportError:
+    W = None
+
+SPACE = "7ae527a2-d884-4722-83fb-ab21fef9817d$" + "11111111-2222-4333-8444-555555555555"
+
+
+def _mit_id(p: Path) -> str:
+    k = str(uuid.uuid4())
+    os.setxattr(str(p), "user.oc.id", k.encode())
+    return k
+
+
+@pytest.fixture
+def web(env, monkeypatch):  # noqa: F811
+    from storage import referenz_wurzeln, drive_kennung
+    from storage.service import generic_storage
+    views = env["views"]
+    try:
+        os.setxattr(str(env["view"] / "keep.txt"), "user.test", b"1")
+    except OSError:
+        pytest.skip("filesystem without user xattrs")
+    monkeypatch.setattr(generic_storage, "thumbnails_dir", env["up"] / "thumbnails")
+    monkeypatch.setattr(generic_storage, "webview_dir", env["up"] / "webview")
+    monkeypatch.setenv("OPENCLOUD_VIEWS_ROOT", str(views))
+    monkeypatch.setenv("OPENCLOUD_ALLOW_WRITABLE", "1")   # the test owns its folders
+    monkeypatch.setenv("DEFAULT_TENANT_ID", "arkserver")
+    monkeypatch.delenv("ABUSE_CHECK_ENABLED", raising=False)
+    monkeypatch.setattr(drive_kennung, "suche", drive_kennung.KennungSuche())
+    owners = env["tmp"] / "opencloud-views.d"
+    owners.mkdir()
+    monkeypatch.setenv("STORAGE_REFERENCE_VIEW_OWNERS_DIR", str(owners))
+    monkeypatch.setattr(referenz_wurzeln, "_VERTRAUTE_UIDS", frozenset({os.getuid()}), raising=False)
+    gemountet = set()
+    monkeypatch.setattr(os.path, "ismount", lambda p: Path(p) in gemountet)
+    env.update(owners=owners, gemountet=gemountet)
+    return env
+
+
+def _bereich(e, name, art="webseite", mandant="kunde67", mode=0o644, mounted=True):
+    sicht = e["views"] / name
+    (sicht / ".oc-nodes").mkdir(parents=True, exist_ok=True)   # as in every real view
+    daten = {"mandant": mandant, "space_id": SPACE, "sicht": str(sicht)}
+    if art is not None:
+        daten["art"] = art
+    f = e["owners"] / f"{name}.json"
+    f.write_text(json.dumps(daten))
+    f.chmod(mode)
+    if mounted:
+        e["gemountet"].add(sicht)
+    return sicht
+
+
+def _datei(sicht, name, inhalt=b"PNGDATA-1"):
+    p = sicht / name
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(inhalt)
+    return p, _mit_id(p)
+
+
+def _lauf(e):
+    assert W is not None, "storage.webseiten does not exist"
+    s = e["S"]()
+    try:
+        return asyncio.run(W.alle_abgleichen(s))
+    finally:
+        s.close()
+
+
+def _alle(e):
+    s = e["S"]()
+    try:
+        out = s.query(StorageObject).order_by(StorageObject.id).all()
+        for o in out:
+            s.expunge(o)
+        return out
+    finally:
+        s.close()
+
+
+def _anonym(e, oid):
+    return e["c"].get(f"/storage/media/{oid}")
+
+
+def test_file_in_web_area_is_public_without_an_agent(web):
+    """Old: nothing registered it; a registered reference was private."""
+    sicht = _bereich(web, "kunde-web")
+    _datei(sicht, "bilder/logo.txt", b"hallo welt")
+    out = _lauf(web)
+    assert out["fehler"] == [] and len(out["bereiche"][0]["angelegt"]) == 1, out
+    o = _alle(web)[0]
+    assert o.is_public and o.origin_tenant == "kunde67" and o.collection_id == "webseite:kunde-web"
+    r = _anonym(web, o.id)
+    assert r.status_code == 200 and r.content == b"hallo welt"
+    assert r.headers["cache-control"] == "public, max-age=300"
+
+
+def test_ordinary_area_stays_private(web):
+    sicht = _bereich(web, "kunde-intern", art=None)
+    _datei(sicht, "a.txt")
+    assert _lauf(web)["bereiche"] == [] and _alle(web) == []
+
+
+def test_unknown_art_or_untrusted_assignment_publishes_nothing(web):
+    _datei(_bereich(web, "kunde-x", art="oeffentlich"), "a.txt")
+    _datei(_bereich(web, "kunde-y", mode=0o666), "b.txt")
+    out = _lauf(web)
+    assert out["bereiche"] == [] and len(out["fehler"]) == 2 and _alle(web) == []
+
+
+def test_assignment_for_another_folder_is_refused(web):
+    sicht = _bereich(web, "kunde-web")
+    f = web["owners"] / "kunde-web.json"
+    f.write_text(json.dumps({"mandant": "kunde67", "space_id": SPACE, "art": "webseite",
+                             "sicht": str(web["tmp"] / "oc" / "storage" / "users" / "users" / "privat")}))
+    f.chmod(0o644)
+    _datei(sicht, "a.txt")
+    out = _lauf(web)
+    assert out["bereiche"] == [] and _alle(web) == []
+
+
+def test_unmounted_view_changes_nothing(web):
+    sicht = _bereich(web, "kunde-web")
+    _datei(sicht, "a.txt")
+    _lauf(web)
+    o = _alle(web)[0]
+    web["gemountet"].clear()
+    out = _lauf(web)
+    assert out["privat_gestellt"] == [] and _alle(web)[0].is_public
+    assert o.id == _alle(web)[0].id
+
+
+def test_renamed_file_keeps_its_public_link(web):
+    sicht = _bereich(web, "kunde-web")
+    p, _ = _datei(sicht, "a.txt", b"eins")
+    _lauf(web)
+    o = _alle(web)[0]
+    (sicht / "neu").mkdir()
+    p.rename(sicht / "neu" / "b.txt")
+    assert _anonym(web, o.id).content == b"eins"
+    _lauf(web)
+    assert len(_alle(web)) == 1
+
+
+def test_deleted_file_answers_410_for_everybody(web):
+    sicht = _bereich(web, "kunde-web")
+    p, _ = _datei(sicht, "a.txt")
+    _lauf(web)
+    o = _alle(web)[0]
+    p.unlink()
+    out = _lauf(web)
+    assert out["bereiche"][0]["entzogen"] == [o.id]
+    r = _anonym(web, o.id)
+    assert r.status_code == 410 and r.json()["detail"]["code"] == "reference_missing"
+
+
+def test_replaced_by_a_new_file_under_the_same_name_keeps_the_link(web):
+    """Old: a new id means a new object; the page would point at the dead one."""
+    sicht = _bereich(web, "kunde-web")
+    p, alt = _datei(sicht, "logo.txt", b"alt")
+    _lauf(web)
+    o = _alle(web)[0]
+    p.unlink()
+    _datei(sicht, "logo.txt", b"neu!")
+    out = _lauf(web)
+    assert out["bereiche"][0]["uebernommen"] == [o.id] and out["bereiche"][0]["angelegt"] == []
+    assert _anonym(web, o.id).content == b"neu!"
+    assert len(_alle(web)) == 1
+
+
+def test_area_losing_its_art_turns_private(web):
+    sicht = _bereich(web, "kunde-web")
+    _datei(sicht, "a.txt")
+    _lauf(web)
+    o = _alle(web)[0]
+    _bereich(web, "kunde-web", art=None)
+    out = _lauf(web)
+    assert out["privat_gestellt"] == [o.id]
+    assert _anonym(web, o.id).status_code == 403
+
+
+def test_web_video_is_transcoded_and_streams_unsigned(web):
+    sicht = _bereich(web, "kunde-web")
+    vid = sicht / "film.mp4"
+    _video(vid)
+    _mit_id(vid)
+    _lauf(web)
+    o = _alle(web)[0]
+    assert web["queued"] == [((o.id,), {"source_path": str(vid.resolve())})]
+    uri = f"/uploads/storage/media/{o.tenant_id}/{o.object_key.rsplit('.', 1)[0]}_transcoded/720p_000.ts"
+    r = web["c"].get("/storage/hls-zugang", headers={"X-Original-URI": uri})
+    assert r.status_code == 200 and r.headers["X-HLS-Zugang"] == "oeffentlich"
+
+
+def test_abuse_hit_keeps_it_off_the_net(web, monkeypatch):
+    from storage import abuse_check
+
+    async def pruefen(db, obj, anlass):
+        obj.abuse_status, obj.is_public, obj.public_pending = "hit", False, False
+        db.commit()
+        return "hit"
+
+    monkeypatch.setenv("ABUSE_CHECK_ENABLED", "1")
+    monkeypatch.setenv("ABUSE_CHECK_MODE", "scharf")
+    monkeypatch.setattr(abuse_check, "check", pruefen)
+    sicht = _bereich(web, "kunde-web")
+    import io
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.new("RGB", (8, 8), (1, 2, 3)).save(buf, format="PNG")
+    _datei(sicht, "bild.png", buf.getvalue())
+    _lauf(web)
+    o = _alle(web)[0]
+    assert o.is_public is False and _anonym(web, o.id).status_code == 403

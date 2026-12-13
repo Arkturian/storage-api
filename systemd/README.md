@@ -30,6 +30,8 @@ gets a new beat unit with the broker from `secrets.env` and
 `storage-upstream-sync.service` and `.timer` (#6448, Projekt 72) sync the
 release albums of trusted upstreams. They are new in the repo first and are
 installed with the release that brings `storage/upstreams.py`.
+`storage-webseiten-sync.service` and `.timer` (#6443) publish Drive areas
+marked `"art": "webseite"` in `/etc/opencloud-views.d`.
 
 ## oneal (aiserver)
 

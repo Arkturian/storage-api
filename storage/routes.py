@@ -636,6 +636,7 @@ from storage.domain import save_file_and_record, update_file_and_record
 from storage.service import generic_storage, bulk_delete_objects, GenericStorageService
 from storage.external_proxy import fetch_external_file, external_cache
 from storage import upstreams as _upstreams
+from storage import webseiten as _webseiten
 from storage.url_builder import build_share_url, build_storage_urls, get_base_url_from_request, with_public_prefix
 from storage import abuse_check as _abuse  # #3329 (c)
 from storage import references as _references
@@ -5077,7 +5078,9 @@ def get_media_variant(
     if _v_param and obj.checksum and _v_param == obj.checksum:
         _media_extra_headers["Cache-Control"] = _media_cache_control("public, max-age=31536000, immutable")
     else:
-        _media_extra_headers["Cache-Control"] = _media_cache_control("public, max-age=3600")
+        # #6443: a web page file deleted in the Drive must leave browsers soon too.
+        _max_age = _webseiten.CACHE_SEKUNDEN if _webseiten.ist_webseite(obj) else 3600
+        _media_extra_headers["Cache-Control"] = _media_cache_control(f"public, max-age={_max_age}")
 
     # Conditional requests. Starlette's FileResponse sets an ETag but never
     # evaluates If-None-Match, so a revalidating client got 200 plus the full
