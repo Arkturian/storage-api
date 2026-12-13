@@ -289,7 +289,9 @@ def test_customers_agent_finds_the_address_of_its_file(web, monkeypatch):
     import main
     from tenancy.config import get_tenant_id, get_tenant_id_optional
     for dep in (get_tenant_id, get_tenant_id_optional):
-        monkeypatch.setitem(main.app.dependency_overrides, dep, lambda: "arkturian")   # the gateway key's tenant
+        # the gateway key's tenant. Not through monkeypatch: it would undo this
+        # after `env` has cleared the overrides and leave one behind.
+        main.app.dependency_overrides[dep] = lambda: "arkturian"
     monkeypatch.setenv("STORAGE_WEBSEITEN_TENANT", "arkturian")
     monkeypatch.setenv("STORAGE_SHARE_BASE_URL", "https://files.test")
     sicht = _bereich(web, "kunde-web")
