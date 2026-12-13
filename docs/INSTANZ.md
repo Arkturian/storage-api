@@ -211,7 +211,7 @@ Zuletzt geprobt: 01.12.2026 auf arkserver. Zurück auf a6b2f85 um 01:30:30Z, Hea
 - **410 `reference_missing`:** Die Kennung fehlt in einer vollständig gelesenen Sicht. Das gilt auch, wenn die Datei in eine andere Sicht gewandert ist oder unter dem alten Namen eine andere Datei liegt.
 - **503:** Die Sicht ist nicht eingehängt oder ein Ordner darin nicht lesbar.
 - Als fehlend markiert wird erst nach einem zweiten vollständigen Durchlauf.
-- **Der Pfad bleibt intern (#6488):** Ohne Anmeldung und mit dem Schlüssel eines fremden Mandanten nennen Objektangaben und Listen keinen absoluten `reference_path`, keine Sicht und keinen Ordner aus dem Drive. Relative `reference_path` (Beschriftung aus Abgleich-Skripten) bleiben sichtbar.
+- **Der Pfad bleibt intern (#6488):** Ohne Anmeldung, mit dem Schlüssel eines fremden Mandanten und für Agenten anderer Kunden hinter dem Gateway nennen Objektangaben und Listen keinen absoluten `reference_path`, keine Sicht und keinen Ordner aus dem Drive. Relative `reference_path` (Beschriftung aus Abgleich-Skripten) bleiben sichtbar.
 - Referenzen außerhalb der Sichten haben keine Kennung und bleiben am Pfad.
 - **Rückweg:** voriger Commit, keine Migration. Der alte Code liest am gespeicherten Pfad weiter und antwortet nach einem Umbenennen mit 404 `file_missing`.
 
@@ -238,7 +238,7 @@ Zuletzt geprobt: 01.12.2026 auf arkserver. Zurück auf a6b2f85 um 01:30:30Z, Hea
 
 **Webseiten-Bereiche im Drive (#6443 Teil 2/3):** Was ein Kunde in den Webseiten-Bereich seines Projekts legt, ist zur Veröffentlichung bestimmt. Ein Agent muss dafür nichts tun.
 - **Kennzeichen:** In der root-eigenen Zuordnung der Sicht steht `"art": "webseite"`, geschrieben von FileSync (`kundenbereich`). Ohne das Feld bleibt der Bereich privat. Ein anderer Wert zählt als privat und wird gemeldet, ebenso eine Zuordnung, die nicht root gehört, für andere schreibbar ist oder eine andere Sicht nennt. Kein Aufruf und kein Schlüssel macht einen Bereich öffentlich.
-- **Abgleich:** `storage-webseiten-sync.timer` (Spiegel unter `systemd/`), alle 5 Minuten, als `storageapi`. Er nutzt den Ordner-Abgleich aus `storage/opencloud.py`, Sammlung `webseite:<sicht>`, Mandant `DEFAULT_TENANT_ID`, Herkunft (`origin_tenant`) ist der Mandant der Zuordnung.
+- **Abgleich:** `storage-webseiten-sync.timer` (Spiegel unter `systemd/`), alle 5 Minuten, als `storageapi`. Er nutzt den Ordner-Abgleich aus `storage/opencloud.py`, Sammlung `webseite:<sicht>`, Mandant `STORAGE_WEBSEITEN_TENANT` (am Kern `arkturian`, immer der Mandant des Gateway-Schlüssels, sonst findet der Agent des Kunden die Adresse nicht), Herkunft (`origin_tenant`) ist der Mandant der Zuordnung.
   - **Vorhandene Dateien:** öffentlich über die Missbrauchsprüfung, ohne KI. Videos bekommen HLS, unsigniert abspielbar.
   - **Neue Bytes:** werden erneut geprüft.
   - **Scheitert eine Datei** (etwa weil die Warteschlange steht), laufen die übrigen weiter. Der Lauf endet mit Fehler, der nächste holt sie nach. Der Task geht per Namen in die Warteschlange (`transcoding_helper.enqueue_transcoding`), ohne das Paket `tasks` zu laden: Das öffnete die Vektordatenbank, daran brach am 13.12.2026 der erste echte Lauf ab.

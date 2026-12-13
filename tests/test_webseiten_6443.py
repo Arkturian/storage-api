@@ -16,7 +16,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from test_referenz_hls_7281_i7 import _video, env  # noqa: E402,F401
+from test_referenz_hls_7281_i7 import GATEWAY, _video, env  # noqa: E402,F401
 
 from models import StorageObject  # noqa: E402
 
@@ -274,3 +274,38 @@ def test_queue_down_stops_no_other_file_and_is_made_up_for(web, monkeypatch):
     assert out["bereiche"][0]["fehler"] == [] and len(web["queued"]) == 1
     _lauf(web)
     assert len(web["queued"]) == 1, "queued once, not on every run"
+
+
+def _gateway(e, kunde, **params):
+    """What assets_list of a customer's agent becomes at the gateway."""
+    r = e["c"].get("/storage/list", params=params, headers={
+        "X-API-KEY": GATEWAY, "X-Grant-Scope-Restrict": f"cloud-session:agent-{kunde}", "X-Caller-Tenant": kunde})
+    assert r.status_code == 200, r.text
+    return r.json()["items"]
+
+
+def test_customers_agent_finds_the_address_of_its_file(web, monkeypatch):
+    """Old: the objects lay in the default tenant, the gateway lists its own."""
+    import main
+    from tenancy.config import get_tenant_id, get_tenant_id_optional
+    for dep in (get_tenant_id, get_tenant_id_optional):
+        monkeypatch.setitem(main.app.dependency_overrides, dep, lambda: "arkturian")   # the gateway key's tenant
+    monkeypatch.setenv("STORAGE_WEBSEITEN_TENANT", "arkturian")
+    monkeypatch.setenv("STORAGE_SHARE_BASE_URL", "https://files.test")
+    sicht = _bereich(web, "kunde-web")
+    _datei(sicht, "Bilder/logo.txt", b"hallo")
+    _lauf(web)
+    o = _alle(web)[0]
+    for mine in ("true", "false"):
+        treffer = _gateway(web, "kunde67", collection_id="webseite:kunde-web", name="logo", mine=mine)
+        assert [i["id"] for i in treffer] == [o.id], mine
+    assert treffer[0]["share_url"] == f"https://files.test/{o.id}/logo.txt"
+    assert treffer[0]["reference_path"] == str(sicht / "Bilder" / "logo.txt"), "its own file"
+    assert [i["id"] for i in _gateway(web, "kunde67", collection_like="webseite:")] == [o.id]
+    # another customer's agent: public like for anyone, but no folder, and not "mine"
+    assert _gateway(web, "anderer", mine="true") == []
+    for i in _gateway(web, "anderer", collection_id="webseite:kunde-web", mine="false"):
+        assert i["reference_path"] is None and "binding" not in (i["ai_context_metadata"] or {})
+    d = web["c"].get(f"/storage/objects/{o.id}", headers={
+        "X-API-KEY": GATEWAY, "X-Grant-Scope-Restrict": "cloud-session:x", "X-Caller-Tenant": "anderer"}).json()
+    assert d.get("reference_path") is None and "Bilder" not in str(d)

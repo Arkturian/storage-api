@@ -46,6 +46,14 @@ PREFIX = "webseite:"
 CACHE_SEKUNDEN = 300   # deleted in the Drive = off the net within minutes, also in browsers
 
 
+def ablage_mandant() -> str:
+    """Tenant column of the objects. It must be the tenant of the MCP gateway's
+    key: a list through the gateway starts there, the customer's own files are
+    then told apart by origin_tenant (storage.tenant_wall). Anywhere else the
+    customer's agent never finds the address of its own file."""
+    return os.getenv("STORAGE_WEBSEITEN_TENANT", "").strip() or os.getenv("DEFAULT_TENANT_ID", "arkturian")
+
+
 def ist_webseite(obj) -> bool:
     return str(getattr(obj, "collection_id", None) or "").startswith(PREFIX)
 
@@ -185,7 +193,7 @@ async def abgleichen(db, bereich: Bereich) -> Bericht:
     from models import StorageObject
 
     bericht = Bericht(bereich.name)
-    tenant = os.getenv("DEFAULT_TENANT_ID", "arkturian")
+    tenant = ablage_mandant()
     try:
         binding = opencloud.parse_binding({
             "name": bereich.name, "path": str(bereich.sicht), "space_id": bereich.space_id,

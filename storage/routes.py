@@ -6612,7 +6612,8 @@ def get_object_metadata(
 
     if current_user is None:
         _strip_owner_for_anonymous(response_obj)
-    elif (obj.owner_user_id != current_user.id and obj.tenant_id != tenant_id
+    elif _tenant_wall.foreign(obj, db) or (
+            obj.owner_user_id != current_user.id and obj.tenant_id != tenant_id
             and not granted and not _is_privileged_admin(current_user, db)):
         _strip_location_for_strangers(response_obj)  # tenant keys ship in browser bundles (#2998)
     return response_obj
@@ -6836,6 +6837,8 @@ def list_objects(
         # sees it — tenant keys ship in browser bundles (#2998).
         if anonymous or (grouping and not operator_view and storage_obj.owner_user_id != current_user.id):
             _strip_owner_for_anonymous(response_obj)
+        elif _tenant_wall.foreign(storage_obj, db):
+            _strip_location_for_strangers(response_obj)  # #6488: another customer's agent behind the gateway
 
         # Build URLs dynamically based on object ID and current request
         urls = build_storage_urls(

@@ -75,6 +75,12 @@ def _granted(obj, db) -> bool:
                                           MediaGrant.scope == scope).first() is not None
 
 
+def foreign(obj, db) -> bool:
+    """Behind the wall and not a file of the caller's own tenants (#6488)."""
+    w = wall(db)
+    return w is not None and getattr(obj, "origin_tenant", None) not in w
+
+
 def listable(obj, db) -> bool:
     """May this row appear in a listing or search result for the caller?"""
     w = wall(db)

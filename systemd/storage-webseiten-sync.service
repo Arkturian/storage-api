@@ -19,6 +19,8 @@ Environment="PATH=/var/www/api-storage.arkturian.com/venv/bin:/usr/bin:/bin"
 Environment="DATABASE_URL=sqlite:////var/lib/storage-api/storage.db"
 Environment="STORAGE_UPLOAD_DIR=/mnt/backup-disk/uploads/storage"
 Environment="DEFAULT_TENANT_ID=arkserver"
+# the MCP gateway's tenant, so that agents find the files (assets_list)
+Environment="STORAGE_WEBSEITEN_TENANT=arkturian"
 Environment="STORAGE_BASE_URL=https://api-storage.arkserver.arkturian.com"
 Environment="TRANSCODING_MODE=remote"
 Environment="AI_SCRATCH_DIR=/var/lib/storage-api-ai"
