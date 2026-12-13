@@ -206,6 +206,12 @@ async def connect_db():
                         conn.execute(text(f"ALTER TABLE storage_objects ADD COLUMN {_col} {_ddl}"))
                 conn.execute(text("CREATE INDEX IF NOT EXISTS ix_storage_objects_opencloud_file_id "
                                   "ON storage_objects (opencloud_file_id)"))
+                # Trusted upstream (#6448). Only added: the previous release ignores them.
+                for _col in ("upstream_name", "upstream_asset_id", "upstream_version"):
+                    if _col not in scols:
+                        conn.execute(text(f"ALTER TABLE storage_objects ADD COLUMN {_col} VARCHAR"))
+                conn.execute(text("CREATE INDEX IF NOT EXISTS ix_storage_objects_upstream_asset_id "
+                                  "ON storage_objects (upstream_asset_id)"))
 
                 # Encrypted objects (#3230)
                 for _col, _ddl in (("encrypted", "BOOLEAN NOT NULL DEFAULT 0"), ("enc_kid", "VARCHAR"),

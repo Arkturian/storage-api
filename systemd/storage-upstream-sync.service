@@ -1,0 +1,35 @@
+# #6448 / Projekt 72: photos from a trusted upstream (studio, GoogleFoto's read
+# service) as public web versions. Reads every root-owned source in
+# /etc/storage-api/upstreams.d/*.json; the bearer key of studio-fotos comes as a
+# systemd credential (file root:root 0600, made by Cloud-Operator, never in the repo).
+[Unit]
+Description=storage-api: Freigabe-Alben vertrauenswürdiger Quellen abgleichen (#6448)
+After=storage-api.service
+RequiresMountsFor=/var/lib/storage-api /mnt/backup-disk/uploads/storage
+
+[Service]
+Type=oneshot
+User=storageapi
+Group=storageapi
+SupplementaryGroups=storage-db www-data
+UMask=0002
+WorkingDirectory=/var/www/api-storage.arkturian.com
+EnvironmentFile=/etc/storage-api/secrets.env
+EnvironmentFile=-/etc/storage-api/ai-client.env
+Environment="PATH=/var/www/api-storage.arkturian.com/venv/bin:/usr/bin:/bin"
+Environment="DATABASE_URL=sqlite:////var/lib/storage-api/storage.db"
+Environment="STORAGE_UPLOAD_DIR=/mnt/backup-disk/uploads/storage"
+Environment="DEFAULT_TENANT_ID=arkserver"
+Environment="STORAGE_BASE_URL=https://api-storage.arkserver.arkturian.com"
+Environment="TRANSCODING_MODE=remote"
+Environment="AI_SCRATCH_DIR=/var/lib/storage-api-ai"
+Environment="ABUSE_CHECK_ENABLED=1"
+Environment="ABUSE_CHECK_MODE=scharf"
+Environment="STORAGE_UPSTREAMS_DIR=/etc/storage-api/upstreams.d"
+LoadCredential=studio-fotos-bearer:/etc/storage-api/upstreams.d/studio-fotos.bearer
+ExecStart=/var/www/api-storage.arkturian.com/venv/bin/python -m storage.upstreams
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=30min
+NoNewPrivileges=yes
+PrivateTmp=yes

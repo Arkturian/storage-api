@@ -235,6 +235,18 @@ Zuletzt geprobt: 01.12.2026 auf arkserver. Zurück auf a6b2f85 um 01:30:30Z, Hea
 - **Abbau:** cloud-api ruft zuerst `DELETE`, dann nimmt FileSync die Sicht weg (Tor „Löschen“, I14).
 - **Einrichten am Kern (einmal):** `install -d -o storageapi -g storageapi -m 0755 /etc/storage-api/referenz-wurzeln.d`, dazu das Drop-in, dann `daemon-reload` und Neustart.
 
+**Fotos aus einer vertrauenswürdigen Quelle (#6448, Projekt 72):** Ein Album auf studio (Immich, Lese-Dienst von GoogleFoto) ist die Freigabe für Webseiten. Das Original bleibt auf studio, am Kern liegt nur die Web-Fassung (Bild höchstens 2560 px, Video MP4 bis 1080p).
+- **Quelle:** `/etc/storage-api/upstreams.d/<name>.json`, root:root 0644, ausgerollt aus `agentos-betrieb`: `{"basis": "https://<host>", "schluessel": "credential:<name>", "mandant", "besitzer_id"}`. Nur https und nur der Host, kein Pfad. Eine Datei, die nicht root gehört oder für andere schreibbar ist, wird übergangen und gemeldet. Kein Aufruf kann eine Quelle anlegen. `storage_mode=upstream` im Upload ergibt 422 `storage_mode_ungueltig`.
+- **Schlüssel:** `/etc/storage-api/upstreams.d/<name>.bearer`, root:root 0600 (Cloud-Operator). Die Unit bekommt ihn per `LoadCredential=`, der Dienstbenutzer liest die Datei nie direkt.
+- **Abruf:** eigener Client (`storage/upstreams.py`), nicht `safe_fetch`: nur der konfigurierte Host, feste Pfade, Kennungen nur als UUID, keine Weiterleitung, Größen- und Zeitgrenze. `safe_fetch` und `STORAGE_OUTBOUND_ALLOW_HOSTS` bleiben unverändert, eine freie Adresse auf den Hub bleibt gesperrt.
+- **Abgleich:** `storage-upstream-sync.timer` (Spiegel unter `systemd/`), alle 5 Minuten, Benutzer `storageapi`.
+  - Neu im Album: Objekt anlegen, öffentlich über die Missbrauchsprüfung, Video zum Transkodieren. Neue Fassung: Datei ersetzen, Vorschauen und HLS neu, erneut geprüft.
+  - Aus dem Album: 410 `upstream_entzogen`, Objekt privat, Web-Fassung, Vorschauen und HLS gelöscht. Wieder im Album: dieselbe Nummer.
+  - Liste nicht erreichbar, nicht als vollständig markiert oder mit fehlerhaftem Eintrag: nichts ändert sich. Ein einzelner unbrauchbarer Eintrag wird übersprungen.
+- **Metadaten:** Bilder werden aus ihren Pixeln neu gebaut (kein EXIF, GPS, XMP, ICC), Videos ohne Metadaten neu verpackt. Nur H.264 bis 1080p wird angenommen. Der Name kommt neutral vom Dienst, sonst `foto-<id>`.
+- **studio aus:** Die Web-Fassung liegt am Kern, Seiten laufen weiter. Fehlt sie: 503 `upstream_unavailable` mit `Retry-After: 300`. Ein Entfernen aus dem Album wirkt erst, wenn studio wieder erreichbar ist; sofort wirkt es, wenn man das Objekt im Storage privat stellt.
+- **Rückweg:** voriger Commit; die Spalten `upstream_*` sind nur ergänzt. Ohne Code: Timer stoppen oder die `.json` entfernen, dann ruft niemand die Quelle ab, die Objekte bleiben im letzten Stand.
+
 **Videos als Referenz (HLS, Projekt 67 / I7):**
 - Registriert man ein Video als Referenz, entsteht HLS ohne Kopie des Originals. Die Quelle ist die geprüfte Datei (`references.path_at_read`: Wurzeln, Symlinks aufgelöst). storage-api gibt sie dem Task als `source_path` mit, denn der Celery-Worker hat keine Wurzel-Variablen. Der Task prüft noch einmal (absolut, kein Symlink, reguläre Datei).
 - Die Ausgabe liegt immer unter `STORAGE_UPLOAD_DIR/media/<tenant>/<stamm>_transcoded`, nie im Ordner des Originals.

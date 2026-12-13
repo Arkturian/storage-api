@@ -427,9 +427,9 @@ def source_for_stream(obj) -> StreamSource:
     blocked: an unmounted root and EACCES — like the check run, an error of
     this read is never taken for a deleted file. Never hashes, never writes."""
     res = StreamSource()
-    if getattr(obj, "storage_mode", None) != "reference":
+    if getattr(obj, "storage_mode", None) not in ("reference", "upstream"):
         return res
-    if getattr(obj, "reference_state", None) == STATE_MISSING:
+    if getattr(obj, "reference_state", None) == STATE_MISSING:   # also: out of its album (#6448)
         res.blocked = True
         return res
     if not is_path_reference(obj):

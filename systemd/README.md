@@ -27,6 +27,10 @@ gets a new beat unit with the broker from `secrets.env` and
 `User=storageworker`; the old unit is in git history and in
 `/root/backups/4426-celery-beat-20261130T084201Z/`.
 
+`storage-upstream-sync.service` and `.timer` (#6448, Projekt 72) sync the
+release albums of trusted upstreams. They are new in the repo first and are
+installed with the release that brings `storage/upstreams.py`.
+
 ## oneal (aiserver)
 
 `oneal/celery-worker.service` mirrors `/etc/systemd/system/celery-worker.service`

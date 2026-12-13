@@ -1,0 +1,10 @@
+[Unit]
+Description=storage-api: Freigabe-Alben alle 5 Minuten abgleichen (#6448)
+
+[Timer]
+OnBootSec=3min
+OnUnitInactiveSec=5min
+Unit=storage-upstream-sync.service
+
+[Install]
+WantedBy=timers.target

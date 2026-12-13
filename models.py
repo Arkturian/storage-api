@@ -256,7 +256,7 @@ class StorageObject(Base):
     ai_safety_error = Column(Text, nullable=True)
 
     # Storage Mode Fields (v3.0)
-    storage_mode = Column(String, default="copy")  # "copy", "reference", or "external"
+    storage_mode = Column(String, default="copy")  # "copy", "reference", "external" or "upstream" (#6448)
     reference_path = Column(String, nullable=True, index=True)  # Filesystem path when using reference mode
     external_uri = Column(String, nullable=True, index=True)  # External web URI when using external mode
     ai_context_metadata = Column(JSON, nullable=True)  # Context for AI analysis (file_path, semantic hints, etc.)
@@ -271,6 +271,11 @@ class StorageObject(Base):
     reference_state = Column(String, nullable=True)
     # Path references (#4561): when the bytes behind reference_path last changed.
     reference_changed_at = Column(DateTime, nullable=True)
+    # Trusted upstream (#6448): which configured source, which entry in its
+    # album, which version of it the stored web version is. Never an address.
+    upstream_name = Column(String, nullable=True)
+    upstream_asset_id = Column(String, nullable=True, index=True)
+    upstream_version = Column(String, nullable=True)
 
     # Multi-Tenancy (v4.0)
     tenant_id = Column(String(50), default="arkturian", index=True)  # Tenant identifier for multi-tenancy
@@ -430,6 +435,7 @@ class StorageObjectResponse(BaseModel):
     external_uri: Optional[str] = None
     reference_state: Optional[str] = None  # #4561: "ok" | "missing" for reference objects
     reference_changed_at: Optional[datetime] = None  # #4561: last change of the referenced bytes
+    upstream_name: Optional[str] = None  # #6448: configured source of an upstream object
     ai_context_metadata: Optional[Dict[str, Any]] = None
     tenant_id: str = "arkturian"
     owner_email: Optional[str] = None  # Populated from join in search queries

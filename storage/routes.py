@@ -635,6 +635,7 @@ from fastapi.security.api_key import APIKeyHeader as _APIKeyHeader
 from storage.domain import save_file_and_record, update_file_and_record
 from storage.service import generic_storage, bulk_delete_objects, GenericStorageService
 from storage.external_proxy import fetch_external_file, external_cache
+from storage import upstreams as _upstreams
 from storage.url_builder import build_share_url, build_storage_urls, get_base_url_from_request, with_public_prefix
 from storage import abuse_check as _abuse  # #3329 (c)
 from storage import references as _references
@@ -2986,6 +2987,11 @@ async def upload_file(
     tenant_id: Optional[str] = Depends(get_tenant_id),
 ):
     await _check_ingest_upload(request, db)
+    if storage_mode not in ("copy", "reference", "external"):
+        # #6448: "upstream" objects come only from the sync of a configured,
+        # root-owned source, never from a request.
+        raise HTTPException(status_code=422, detail={
+            "error": "storage_mode must be copy, reference or external", "code": "storage_mode_ungueltig"})
     _sammlung_ziel(request, db, collection_id)  # #5611
     grant_scope = _upload_scopes(request, db, current_user, grant_scope)  # #4969, 6924/I5
     if not encrypted and await _privat_pflicht(db, current_user, grant_scope, owner_email):
@@ -4942,6 +4948,15 @@ def get_media_variant(
 
     # Public endpoint - allow access to any storage object by globally unique ID
     obj = db.query(StorageObject).filter(StorageObject.id == object_id).first()
+    if obj is not None and _upstreams.is_upstream(obj) and obj.tombstoned_at is None:
+        # #6448: taken out of its album. The number was public, so saying
+        # "gone" tells nobody more than the page that embedded it did.
+        if obj.reference_state == _upstreams.STATE_ENTZOGEN:
+            raise HTTPException(status_code=410, detail={
+                "error": "taken out of its album", "code": "upstream_entzogen"})
+        if not _upstreams.objekt_datei(obj).is_file():
+            raise HTTPException(status_code=503, headers={"Retry-After": "300"}, detail={
+                "error": "the web version is not there yet", "code": "upstream_unavailable"})
     _anonym_verbergen(obj, current_user, signed=_signed)  # #5748
 
     if not obj:
