@@ -17,7 +17,8 @@ storage-api mirrors that album as public objects:
   image is re-encoded from its pixels, a video remuxed without metadata.
 
 Where an upstream lives is never taken from a request. Each one is a
-root-owned file ``STORAGE_UPSTREAMS_DIR/<name>.json``:
+root-owned file ``STORAGE_UPSTREAMS_DIR/<name>.json`` (https; plain http only
+for a service on the core itself at 127.0.0.1 or [::1], #6554):
 
     {"basis": "https://fotos-quelle.studio.arkturian.com",
      "schluessel": "credential:studio-fotos-bearer",
@@ -71,6 +72,12 @@ _MAX_EINTRAEGE = 5000
 # Only files owned by these uids configure an upstream (like the view
 # assignments of Projekt 67): the agents on the core run as other users.
 _VERTRAUTE_UIDS = frozenset({0})
+
+# #6554: an upstream on the core itself may be reached without TLS, but only
+# by its literal loopback address. No name (not even "localhost": it is looked
+# up, and /etc/hosts can say anything), no other 127/8 address. The traffic
+# never leaves the host; everything else stays https.
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1"})
 
 
 class UpstreamFehler(Exception):
@@ -143,9 +150,15 @@ def lade_quelle(path: Path) -> Quelle:
         raise UpstreamFehler(f"{path.name}: not an object")
     basis = str(roh.get("basis") or "").rstrip("/")
     teile = urlsplit(basis)
-    if (teile.scheme != "https" or not teile.hostname or teile.path or teile.query
+    try:
+        teile.port   # a malformed port raises here, not later in the client
+    except ValueError as exc:
+        raise UpstreamFehler(f"{path.name}: basis has a malformed port") from exc
+    schema_ok = teile.scheme == "https" or (teile.scheme == "http" and teile.hostname in _LOOPBACK_HOSTS)
+    if (not schema_ok or not teile.hostname or teile.path or teile.query
             or teile.fragment or teile.username or teile.password):
-        raise UpstreamFehler(f"{path.name}: basis must be https://host[:port] without path")
+        raise UpstreamFehler(f"{path.name}: basis must be https://host[:port] "
+                             "(http only for 127.0.0.1 or [::1]) without path")
     mandant = str(roh.get("mandant") or "")
     if not TENANT_NAME_RE.fullmatch(mandant):
         raise UpstreamFehler(f"{path.name}: mandant not allowed")
