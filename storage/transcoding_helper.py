@@ -45,6 +45,18 @@ def hls_url_for(storage_obj) -> str:
     return f"{settings.VOD_BASE_URL}/media/{_tenant_of(storage_obj)}/{hls_dir_name(storage_obj)}/master.m3u8"
 
 
+def has_or_gets_stream(storage_obj) -> bool:
+    """Is there an HLS stream for this object, or is one being built?
+
+    The database names streams since the transcoding queue; older ones are only
+    known by their folder, beside the file under its own stem."""
+    if storage_obj.hls_url or storage_obj.transcoding_status in ("queued", "processing"):
+        return True
+    media = Path(settings.STORAGE_UPLOAD_DIR) / "media" / _tenant_of(storage_obj)
+    return any((media / name / "master.m3u8").is_file()
+               for name in (hls_dir_name(storage_obj), _base_key(storage_obj)))
+
+
 TRANSCODING_TASK = "tasks.transcoding.process_video_transcoding"   # as registered in tasks/transcoding.py
 
 

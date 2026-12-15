@@ -1647,7 +1647,8 @@ def status_awaiting_check(obj) -> Optional[str]:
     return "pending" if wartet_auf_pruefung(obj.mime_type, obj.original_filename) else None
 
 
-async def enqueue_ai_safety_and_transcoding(storage_obj, db=None, skip_ai_safety: bool = False, ai_mode: str = "full") -> None:
+async def enqueue_ai_safety_and_transcoding(storage_obj, db=None, skip_ai_safety: bool = False, ai_mode: str = "full",
+                                            transcode: bool = True) -> None:
     """
     Centralized function to handle AI safety analysis and transcoding
     for all media types. Used by all upload endpoints.
@@ -1657,6 +1658,7 @@ async def enqueue_ai_safety_and_transcoding(storage_obj, db=None, skip_ai_safety
         db: SQLAlchemy session to use for database operations
         skip_ai_safety: Legacy parameter, use ai_mode="none" instead
         ai_mode: AI analysis mode (none, safety, vision, full)
+        transcode: False builds no HLS stream for a video (#6934); the analysis is unaffected
     """
     # Pre-processing scratch dir: NOT in /tmp — the nightly cleanup_tmp.sh
     # cron wipes /tmp at midnight and would corrupt in-flight Celery tasks
@@ -2051,7 +2053,9 @@ async def enqueue_ai_safety_and_transcoding(storage_obj, db=None, skip_ai_safety
                     logger.error(f"   TranscodingHelper.should_transcode('{storage_obj.mime_type}') = {should_transcode}")
 
                     # Check if transcoding is enabled and should be done
-                    if is_enabled and should_transcode:
+                    if not transcode:
+                        logger.info(f"no stream requested for storage object {storage_obj.id}")
+                    elif is_enabled and should_transcode:
                         logger.error(f"✅ Transcoding enabled, queueing Celery task for storage object {storage_obj.id}")
                         from storage.transcoding_helper import enqueue_transcoding
                         enqueue_transcoding(storage_obj.id, reference_source)

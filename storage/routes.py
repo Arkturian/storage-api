@@ -7665,6 +7665,8 @@ async def replace_file(
     object_id: int,
     request: Request,
     file: UploadFile = File(...),
+    hls: bool = Form(True, description="False: no HLS stream is built for a replaced video. "
+                                       "409 hls_vorhanden if the object has one or gets one."),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
     tenant_id: str = Depends(get_tenant_id),
@@ -7676,6 +7678,13 @@ async def replace_file(
     if not obj or (obj.owner_user_id != current_user.id and not _is_privileged_admin(current_user, db)):
         raise HTTPException(status_code=404, detail="Not found or forbidden")
     await _privat_ersetzen_pruefen(db, current_user, obj)
+    if not hls:
+        from storage.transcoding_helper import has_or_gets_stream
+        if has_or_gets_stream(obj):
+            # It would go on showing the old film (#6934). Nothing is written yet.
+            raise HTTPException(status_code=409, detail={
+                "error": "this object has a stream or one is being built; replace it without hls=false",
+                "code": "hls_vorhanden"})
 
     data = await file.read()
     if getattr(obj, "encrypted", False):
@@ -7720,7 +7729,7 @@ async def replace_file(
         # Hardcoding "safety" for every replace billed a plain document save
         # (2026-08-07); hardcoding "none" left public objects stuck (2026-09-10).
         replace_mode = "safety" if updated_obj.is_public else "none"
-        await enqueue_ai_safety_and_transcoding(updated_obj, db=db, ai_mode=replace_mode)
+        await enqueue_ai_safety_and_transcoding(updated_obj, db=db, ai_mode=replace_mode, transcode=hls)
     except Exception as e:
         print(f"⚠️ PUT /files re-enqueue failed for {updated_obj.id}: {e}")
 

@@ -579,6 +579,12 @@ Varianten (`format`, `variant`, `width`, Trim), Videobilder, Audio-Umwandlungen,
 - **Grenze:** Baut ein Abruf genau während des Austauschs eine Vorschau aus den alten Bytes und legt sie erst nach dem Aufräumen ab, bleibt sie liegen. `refresh=true` erneuert sie.
 - **Rückweg:** voriger Commit, keine Migration.
 
+**Video ohne Stream austauschen (#6934):** `PUT /storage/files/{id}` baut für ein ersetztes Video einen HLS-Stream, auch wenn es vorher keinen hatte. Mit dem Formularfeld `hls=false` bleibt es ohne. Die Sicherheitsprüfung läuft in beiden Fällen, ein öffentliches Video antwortet bis zum Ergebnis mit 451.
+
+- Hat das Objekt schon einen Stream oder entsteht gerade einer, kommt 409 `hls_vorhanden`, und nichts wird geschrieben. Der Stream zeigte sonst weiter den alten Film.
+- Verschlüsselte Objekte haben nie einen Stream, das Feld ändert dort nichts.
+- **Rückweg:** voriger Commit, keine Migration. Das Feld wird dann ignoriert, und es entsteht wieder ein Stream.
+
 ## Varianten vergrößern nie (#5429)
 
 Eine Größengrenze verkleinert nur: `variant=thumbnail` (320), `medium` und `large` bzw. ohne Angabe (1920), `display_for=figma-feed` (1024) und `width` oder `height` allein. Ein kleineres Bild kommt in seiner Originalgröße zurück, im gewünschten Format. Bis 07.12.2026 wurde es auf die Grenze hochgerechnet, etwa 120×40 auf 1920×640, und erschien im Portal aufgeblasen und unscharf. `width` **und** `height` zusammen sind eine ausdrückliche Zielbox und bleiben wie bisher.
