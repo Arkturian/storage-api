@@ -1641,6 +1641,39 @@ async def _process_tts_request_from_storage(storage_obj, tts_request):
         db_session.close()
 
 
+_3D_MIMES = ("application/octet-stream", "application/x-3ds")
+_3D_SUFFIXES = (".glb", ".gltf", ".obj", ".fbx", ".dae", ".3ds", ".stl", ".blend", ".usdz")
+_ACTIVE_MIMES = ("text/html", "application/xhtml+xml", "application/javascript", "text/javascript")
+
+
+def _is_3d_model(mime_type: Optional[str], filename: Optional[str]) -> bool:
+    """3D model by MIME type or name (some servers send no proper MIME for them)."""
+    mime = mime_type or ""
+    return (mime.startswith("model/") or mime in _3D_MIMES
+            or (filename or "").lower().endswith(_3D_SUFFIXES))
+
+
+def safety_check_exists(mime_type: Optional[str], filename: Optional[str]) -> bool:
+    """Whether the AI safety pipeline has a check for this kind of file (#6777).
+
+    Only then may ``ai_safety_status`` become "pending": the gate answers 451
+    for a public "pending" object, and without a check nothing ever lifts it.
+    Media and active documents always count, so a misleading file name or a
+    missing branch keeps them blocked instead of letting them through."""
+    mime = (mime_type or "").lower()
+    if mime.startswith(("image/", "video/", "audio/")) or mime in _ACTIVE_MIMES:
+        return True
+    if _is_3d_model(mime, filename):
+        return False
+    return (mime.startswith("text/") or mime in ("application/csv", "application/json")
+            or (filename or "").lower().endswith((".json", ".txt", ".csv")))
+
+
+def status_awaiting_check(obj) -> Optional[str]:
+    """ai_safety_status of an object whose content has no valid verdict (any more)."""
+    return "pending" if safety_check_exists(obj.mime_type, obj.original_filename) else None
+
+
 async def enqueue_ai_safety_and_transcoding(storage_obj, db=None, skip_ai_safety: bool = False, ai_mode: str = "full") -> None:
     """
     Centralized function to handle AI safety analysis and transcoding
@@ -1697,7 +1730,7 @@ async def enqueue_ai_safety_and_transcoding(storage_obj, db=None, skip_ai_safety
     # file skip the safety check and be marked safe.
     _media_or_active = (
         mime_lc.startswith(("image/", "video/", "audio/"))
-        or mime_lc in ("text/html", "application/xhtml+xml", "application/javascript", "text/javascript")
+        or mime_lc in _ACTIVE_MIMES
     )
     is_markup = not _media_or_active and (
         ctx in SAFETY_BYPASS_CONTEXTS
@@ -1744,20 +1777,7 @@ async def enqueue_ai_safety_and_transcoding(storage_obj, db=None, skip_ai_safety
         return
 
     # Skip AI analysis for 3D model files (binary formats that can't be analyzed by vision AI)
-    is_3d_model = False
-    if storage_obj.mime_type:
-        # Check MIME type
-        if storage_obj.mime_type.startswith("model/") or \
-           storage_obj.mime_type in ("application/octet-stream", "application/x-3ds"):
-            is_3d_model = True
-
-    # Also check file extension as fallback (some servers don't set correct MIME for 3D files)
-    if storage_obj.original_filename:
-        filename_lower = storage_obj.original_filename.lower()
-        if filename_lower.endswith(('.glb', '.gltf', '.obj', '.fbx', '.dae', '.3ds', '.stl', '.blend', '.usdz')):
-            is_3d_model = True
-
-    if is_3d_model:
+    if _is_3d_model(storage_obj.mime_type, storage_obj.original_filename):
         logger.error(f"⏭️  Skipping AI analysis for 3D model file: {storage_obj.original_filename} (mime: {storage_obj.mime_type})")
         print(f"⏭️  3D model detected - skipping AI analysis for {storage_obj.original_filename}")
         return
@@ -1865,7 +1885,11 @@ async def enqueue_ai_safety_and_transcoding(storage_obj, db=None, skip_ai_safety
         # until the Celery worker writes "completed". Without this step the
         # asset would be downloadable for the (potentially minutes-long)
         # window between upload-200 and AI verdict.
-        if ai_mode != "none":
+        # Only where a check follows (#6777): a PDF used to stay "pending" forever.
+        # An HLS zip is checked as a video.
+        if ai_mode != "none" and (
+                safety_check_exists(storage_obj.mime_type, storage_obj.original_filename)
+                or (storage_obj.metadata_json or {}).get("is_hls_result")):
             try:
                 from database import SessionLocal as _SL
                 from models import StorageObject as _SO

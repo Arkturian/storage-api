@@ -141,6 +141,16 @@ Zuletzt geprobt: 01.12.2026 auf arkserver. Zurück auf a6b2f85 um 01:30:30Z, Hea
 
 **Rückweg:** Commit zurücknehmen. Dann wird nur die Warnung wieder still, am Verhalten ändert sich nichts. Die Worker laufen aus demselben Baum. Bis #4523 hat das Deploy-Skript sie nicht neu gestartet, deshalb liefen sie bei diesem Rückweg-Test noch von Hand mit. Zuletzt geprobt: 01.12.2026 auf arkserver. Zurück auf dfef76e um 06:27:06Z, Health grün um 06:27:11Z. Wieder vor auf d354482 um 06:27:11Z, Health grün um 06:27:16Z. Die Worker waren beide Male aktiv.
 
+## Auf eine Sicherheitsprüfung warten nur prüfbare Dateien (#6777)
+
+**Zweck:** Steht eine öffentliche Datei auf `ai_safety_status=pending`, bekommt sie anonym niemand (451 `safety_pending`), bis die Prüfung fertig ist. Für 3D-Dateien, PDF, Office-Dateien und Archive gibt es keine solche Prüfung. Bis #6777 bekamen sie den Vermerk trotzdem, beim Veröffentlichen (`PATCH`), beim Ersetzen des Inhalts (`PUT /storage/files/{id}`) und, außer 3D, beim Upload mit KI-Prüfung. Sie blieben dann für immer gesperrt.
+
+- **Regel:** `storage.service.safety_check_exists` sagt, ob es für eine Dateiart eine Prüfung gibt. Nur dann setzt der Dienst `pending`, sonst bleibt der Status leer.
+- **Unverändert streng:** Bilder, Videos, Ton, Text und aktive Dokumente (HTML, XHTML, JavaScript) warten weiter, auch unter einem irreführenden Dateinamen. `requires_safety_verdict` sperrt weiter ohne Urteil, ein Urteil `unsafe` ebenso. Die Missbrauchsprüfung (#3329) für Bilder und Videos ist nicht berührt.
+- **Bestand:** Alte Vermerke räumt der Code nicht von selbst weg. Wer eine solche Datei neu veröffentlicht, löst den Vermerk dabei.
+- **Prüfen:** `tests/test_safety_pending_6777.py`.
+- **Rückweg:** voriger Commit, keine Migration.
+
 ## Ausrollen am Kern: Worker laufen mit (#4523)
 
 **Zweck:** `.devops/scripts/deploy-arkserver.sh` startet nach dem API-Neustart und dem Health-Check alle Worker neu, die denselben Code ausführen. Gemeint sind alle **aktiven** systemd-Service-Units, deren `WorkingDirectory` das Live-Verzeichnis ist, ohne die API. Am 01.12.2026 waren das `storage-safety-worker`, `storage-ai-worker`, `celery-worker` und `storage-embeddings-worker`. Die Liste ermittelt das Skript bei jedem Lauf selbst, eine feste Liste gibt es nicht. Sie steht im Plan, auch bei `--dry-run`. Inaktive Units wie `celery-beat` und `flower` bleiben aus.

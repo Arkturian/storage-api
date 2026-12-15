@@ -7493,8 +7493,10 @@ async def update_object_metadata(
         setattr(obj, key, value)
 
     if needs_safety_recheck:
-        # Force the quarantine gate to block until the new analysis completes.
-        obj.ai_safety_status = "pending"
+        # Force the quarantine gate to block until the new analysis completes
+        # (#6777: not for kinds without one, they would stay blocked forever).
+        from storage.service import status_awaiting_check
+        obj.ai_safety_status = status_awaiting_check(obj)
 
     db.commit()
     db.refresh(obj)
@@ -7685,8 +7687,10 @@ async def replace_file(
     # Reset to "pending" so the quarantine logic treats the asset as untrusted
     # until the freshly-enqueued analysis completes. Without this, a caller
     # could upload a safe image, get past safety, then PUT-replace with unsafe.
+    # Kinds without a check (3D, PDF, ...) get no "pending", nothing would lift it (#6777).
+    from storage.service import status_awaiting_check
     updated_obj.ai_safety_rating = None
-    updated_obj.ai_safety_status = "pending"
+    updated_obj.ai_safety_status = status_awaiting_check(updated_obj)
     updated_obj.safety_info = None
     updated_obj.ai_danger_potential = None
     db.commit()
