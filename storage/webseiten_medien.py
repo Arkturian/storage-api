@@ -25,6 +25,16 @@ from storage import drive_kennung, opencloud, referenz_wurzeln
 ZWECK = "webseiten-medien"
 
 
+def _zugeordnete_sicht(sicht: Path, zuordnung: dict) -> bool:
+    """What is mounted at the view right now is the assigned space, read-only.
+
+    ``zweck`` only says what the area was made for; a later wrong mount must
+    not lend its files the right of this area (FileSync, ReviewCodex M2)."""
+    space = str(zuordnung.get("space_id") or "").partition("$")[2]
+    return (bool(space) and opencloud.space_id(sicht) == space
+            and bool(os.statvfs(sicht).f_flag & os.ST_RDONLY))
+
+
 def video_erlaubt(reference_path: Optional[str], mandant: Optional[str]) -> bool:
     """True for a video inside the "Webseiten-Medien" view of `mandant` (the
     caller's verified tenant). The reference roots are checked separately."""
@@ -38,13 +48,10 @@ def video_erlaubt(reference_path: Optional[str], mandant: Optional[str]) -> bool
         if pfad.resolve(strict=True) != pfad or not pfad.is_file():
             return False  # a symlink or a detour could lead out of the area
         zuordnung = referenz_wurzeln.zuordnung(sicht)
+        if zuordnung.get("zweck") != ZWECK or zuordnung["mandant"] != mandant:
+            return False
+        if not _zugeordnete_sicht(sicht, zuordnung):
+            return False
     except (OSError, RuntimeError, HTTPException):
-        return False
-    if zuordnung.get("zweck") != ZWECK or zuordnung["mandant"] != mandant:
-        return False
-    # The space really mounted here must be the assigned one (FileSync 3e70516f):
-    # a wrong mount must not lend its files the right of this area.
-    space = str(zuordnung.get("space_id") or "").partition("$")[2]
-    if not space or opencloud.space_id(sicht) != space:
         return False
     return (mimetypes.guess_type(pfad.name)[0] or "").startswith("video/")
