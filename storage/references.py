@@ -166,14 +166,29 @@ def read_roots_for(obj) -> list:
     return roots + [opencloud.views_root(), opencloud.projects_root()]
 
 
+def _mandanten(obj) -> tuple:
+    return getattr(obj, "tenant_id", None), getattr(obj, "origin_tenant", None)
+
+
+def bind_space(obj) -> bool:
+    """Record, at registration only, the space an object below a view comes from,
+    with or without an OpenCloud id of its file (#6799). Reading compares with
+    it and never fills it in later. False if the view is not proven."""
+    sicht = drive_kennung.sicht_von(Path(obj.reference_path))
+    if sicht is None or not sicht_beleg.eingerichtet():
+        return True
+    daten = sicht_beleg.zuordnung_belegt(sicht, _mandanten(obj))
+    obj.opencloud_space_id = sicht_beleg.space_von(daten) if daten is not None else None
+    return daten is not None
+
+
 def view_vouched(obj) -> bool:
     """False if the object's Drive view is not, right now, the read-only mount of
     the space it was assigned (#6799 M2). True for references outside the views."""
     sicht = drive_kennung.sicht_von(Path(obj.reference_path))
     if sicht is None or not sicht_beleg.eingerichtet():
         return True
-    mandanten = (getattr(obj, "tenant_id", None), getattr(obj, "origin_tenant", None))
-    if sicht_beleg.zuordnung_belegt(sicht, mandanten, getattr(obj, "opencloud_space_id", None)) is not None:
+    if sicht_beleg.belegt_fuer(sicht, _mandanten(obj), getattr(obj, "opencloud_space_id", None)):
         return True
     logger.warning("view %s of reference object %s is not the read-only mount of its space — not read",
                    sicht.name, getattr(obj, "id", "?"))
@@ -282,6 +297,8 @@ def record_baseline(obj, db, *, commit: bool = True) -> bool:
     obj.reference_size = st.st_size
     obj.reference_state = STATE_OK
     remember_id(obj)
+    if not bind_space(obj):
+        logger.warning("reference object %s: its view is not proven, it will not be read", getattr(obj, "id", "?"))
     if commit:
         db.commit()
     return True
@@ -297,7 +314,8 @@ def remember_id(obj) -> bool:
     if not kennung:
         return False
     obj.opencloud_file_id = kennung
-    obj.opencloud_space_id = opencloud.space_id(sicht)
+    if not sicht_beleg.eingerichtet():   # otherwise bind_space() recorded it, or nothing may
+        obj.opencloud_space_id = opencloud.space_id(sicht)
     return True
 
 
@@ -455,9 +473,10 @@ def source_for_stream(obj) -> StreamSource:
     if not is_path_reference(obj):
         return res
     if not view_vouched(obj):
-        # Unmounted: the finished stream stays, as for every root. Something
-        # else mounted there, or writable: nothing vouches for the object.
-        res.blocked = os.path.ismount(drive_kennung.sicht_von(Path(obj.reference_path)))
+        # Merely unmounted: the finished stream stays, as for every root. Anything
+        # else (other space, writable, assignment gone or changed) blocks it.
+        res.blocked = not sicht_beleg.nur_ausgehaengt(
+            drive_kennung.sicht_von(Path(obj.reference_path)), _mandanten(obj), getattr(obj, "opencloud_space_id", None))
         return res
     real = path_at_read(obj)
     if real is None:

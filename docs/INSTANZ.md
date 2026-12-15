@@ -227,8 +227,10 @@ Zuletzt geprobt: 01.12.2026 auf arkserver. Zurück auf a6b2f85 um 01:30:30Z, Hea
 - **Rückweg:** voriger Commit, keine Migration. Der alte Code liest am gespeicherten Pfad weiter und antwortet nach einem Umbenennen mit 404 `file_missing`.
 
 **Sicht belegen (#6799 M2):** Liegt eine Referenz in einer Sicht unter `OPENCLOUD_VIEWS_ROOT` und ist `STORAGE_REFERENCE_VIEW_OWNERS_DIR` gesetzt, prüft der Dienst vor jedem Lesen der Quelle, was dort eingehängt ist (`storage/sicht_beleg.py`): nur lesend, der zugeordnete Space (`user.oc.space.id`), derselbe Space wie beim Registrieren, Zuordnung von root für den Mandanten des Objekts. Das gilt für Auslieferung, Vorschaubilder, Transkodieren und Prüfungen.
+- Beim Registrieren merkt sich der Dienst den belegten Space am Objekt (`opencloud_space_id`), auch wenn die Datei keine OpenCloud-Kennung hat. Ohne Beleg lehnt er das Registrieren mit 503 ab. Fehlt der Space an einem alten Objekt, wird er nie nachgetragen, das Objekt bleibt bei 503.
+- Auch der Abgleich der Webseiten-Bereiche fasst eine Sicht ohne Beleg nicht an.
 - Passt etwas nicht: 503 `reference_root_unavailable`. Das Objekt gilt nicht als gelöscht und läuft weiter, sobald die richtige Sicht wieder da ist.
-- Ein fertiger HLS-Stream läuft weiter, wenn die Sicht nur nicht eingehängt ist. Ist etwas anderes oder schreibbar eingehängt, ist er gesperrt.
+- Ein fertiger HLS-Stream läuft nur weiter, wenn die Sicht bloß nicht eingehängt ist und ihre Zuordnung noch denselben Mandanten und Space nennt. Sonst ist er gesperrt.
 - Ohne die Variable (Kundeninstanzen) bleibt es beim bisherigen Verhalten.
 - **Rückweg:** voriger Commit. Bestehende Referenzen werden dann wieder ohne diesen Beleg gelesen.
 

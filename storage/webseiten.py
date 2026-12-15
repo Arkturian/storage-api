@@ -37,7 +37,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from storage import opencloud, references
+from storage import opencloud, references, sicht_beleg
 
 logger = logging.getLogger(__name__)
 
@@ -116,8 +116,9 @@ def bereiche(fehler: Optional[List[str]] = None) -> List[Bereich]:
                 or not references.TENANT_NAME_RE.fullmatch(mandant)):
             fehler.append(f"{datei.name}: sicht, mandant or space_id not allowed")
             continue
-        if not os.path.ismount(sicht):
-            fehler.append(f"{datei.name}: view is not mounted, nothing changes")
+        if sicht_beleg.zuordnung_belegt(sicht, [mandant]) is None:
+            # #6799: never publish files of a wrong or writable mount
+            fehler.append(f"{datei.name}: view is not mounted read-only with its space, nothing changes")
             continue
         out.append(Bereich(datei.stem, sicht, mandant, space))
     return out

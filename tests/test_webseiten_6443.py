@@ -316,3 +316,22 @@ def test_customers_agent_finds_the_address_of_its_file(web, monkeypatch):
     d = web["c"].get(f"/storage/objects/{o.id}", headers={
         "X-API-KEY": GATEWAY, "X-Grant-Scope-Restrict": "cloud-session:x", "X-Caller-Tenant": "anderer"}).json()
     assert d.get("reference_path") is None and "Bilder" not in str(d)
+
+
+@pytest.mark.parametrize("wie", ["anderer_space", "schreibbar"])
+def test_web_area_with_a_wrong_mount_publishes_nothing(web, monkeypatch, wie):
+    """#6799 M2: whatever is mounted there instead must not go online."""
+    sicht = _bereich(web, "kunde-web")
+    _datei(sicht, "alt.png")
+    _lauf(web)
+    alt = _alle(web)[0]
+    assert alt.is_public
+    if wie == "anderer_space":
+        os.setxattr(str(sicht), "user.oc.space.id", b"fremd")
+    else:
+        monkeypatch.setattr(os, "statvfs", lambda p: SimpleNamespace(f_flag=0))
+    _datei(sicht, "fremd.png", b"PNGDATA-fremd")
+    out = _lauf(web)
+    assert out["bereiche"] == [] and any("nothing changes" in f for f in out["fehler"])
+    assert [o.id for o in _alle(web)] == [alt.id] and _alle(web)[0].is_public
+    assert _anonym(web, alt.id).status_code == 503

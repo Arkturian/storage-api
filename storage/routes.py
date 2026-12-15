@@ -2715,6 +2715,23 @@ def _check_reference_upload(storage_mode: Optional[str], reference_path: Optiona
             "error": "reference_path is outside the allowed roots", "code": "reference_path_forbidden"})
 
 
+def _check_view_proof(storage_mode: Optional[str], reference_path: Optional[str], tenant_id: Optional[str], db) -> None:
+    """503 for a reference below a Drive view that is not, right now, the
+    read-only mount of the space assigned to this tenant (#6799 M2): the object
+    could never be read. References elsewhere are not affected."""
+    from storage import drive_kennung, sicht_beleg
+    if storage_mode != "reference" or not reference_path or not sicht_beleg.eingerichtet():
+        return
+    sicht = drive_kennung.sicht_von(Path(reference_path))
+    if sicht is None:
+        return
+    mandanten = (tenant_id, _origin_tenant.trusted(db) if db is not None else None)
+    if sicht_beleg.zuordnung_belegt(sicht, mandanten) is None:
+        raise HTTPException(status_code=503, detail={
+            "error": "the Drive view of this file is not mounted read-only with the space assigned to this tenant",
+            "code": "reference_root_unavailable"})
+
+
 # --- Encrypted uploads (#3230, Content post 6192) ---------------------------
 def _check_encrypted_upload(storage_mode, reference_path, external_uri, hls_result, reference_id,
                             owner_email, file) -> None:
@@ -3045,6 +3062,7 @@ async def upload_file(
         _check_encrypted_upload(storage_mode, reference_path, external_uri, hls_result, reference_id,
                                 owner_email, file)
     _check_reference_upload(storage_mode, reference_path, current_user, db)
+    _check_view_proof(storage_mode, reference_path, tenant_id, db)
     # #4763: legacy analyze=true means safety, which costs like the rest (M2)
     _ki_recht.pruefen(request, db, verlangt=not encrypted and (
         _ki_recht.modus_kostet(ai_mode) or (bool(analyze) and not skip_ai_safety)))

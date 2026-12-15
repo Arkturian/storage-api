@@ -238,13 +238,16 @@ def _lesen(e, oid, **params):
     return e["c"].get(f"/storage/media/{oid}", headers={"X-API-KEY": MASTER}, params=params)
 
 
-@pytest.fixture
-def eingebunden(medien):
+@pytest.fixture(params=["ohne_datei_id", "mit_datei_id"])
+def eingebunden(medien, request, monkeypatch):
+    """Registered through the real route; only that route records the space."""
+    from storage import opencloud
+    if request.param == "mit_datei_id":
+        monkeypatch.setattr(opencloud, "file_id", lambda p: "id-1" if Path(p) == medien["film"] else None)
     oid = _einbinden(medien).json()["id"]
-    s = medien["S"]()
-    s.get(StorageObject, oid).opencloud_space_id = "b"  # as remember_id stores it from the real attribute
-    s.commit()
-    s.close()
+    o = _obj(medien, oid)
+    assert o.opencloud_space_id == "b"
+    assert o.opencloud_file_id == ("id-1" if request.param == "mit_datei_id" else None)
     assert _lesen(medien, oid).status_code == 200
     medien["oid"] = oid
     return medien
@@ -271,10 +274,16 @@ def test_reading_goes_on_when_the_right_mount_is_back(eingebunden):
     assert _lesen(e, oid).status_code == 200
 
 
-@pytest.mark.parametrize("wie,gesperrt", [("anderer_space", True), ("schreibbar", True), ("nicht_eingehaengt", False)])
-def test_stream_of_a_replaced_mount_is_blocked(eingebunden, wie, gesperrt):
+@pytest.mark.parametrize("wie,gesperrt", [
+    (("nicht_eingehaengt",), False), (("anderer_space",), True), (("schreibbar",), True), (("anderer_mandant",), True),
+    (("neuer_space_zugeordnet",), True), (("ohne_zuordnung",), True),
+    (("neuer_space_zugeordnet", "nicht_eingehaengt"), True), (("anderer_mandant", "nicht_eingehaengt"), True),
+    (("ohne_zuordnung", "nicht_eingehaengt"), True),
+])
+def test_stream_goes_on_only_while_the_view_is_merely_unmounted(eingebunden, wie, gesperrt):
     from storage import references
-    _stoeren(eingebunden, wie)
+    for w in wie:
+        _stoeren(eingebunden, w)
     assert references.source_for_stream(_obj(eingebunden, eingebunden["oid"])).blocked is gesperrt
 
 
@@ -283,3 +292,24 @@ def test_views_without_assignments_read_as_before(eingebunden, monkeypatch):
     monkeypatch.delenv("STORAGE_REFERENCE_VIEW_OWNERS_DIR")
     eingebunden["flags"][eingebunden["view"]] = 0
     assert _lesen(eingebunden, eingebunden["oid"]).status_code == 200
+
+
+def test_reference_without_recorded_space_is_never_adopted(eingebunden):
+    """Registered before the proof existed: today's assignment says nothing about its origin."""
+    e, oid = eingebunden, eingebunden["oid"]
+    s = e["S"]()
+    s.get(StorageObject, oid).opencloud_space_id = None
+    s.commit()
+    s.close()
+    for _ in range(2):
+        assert _lesen(e, oid).status_code == 503
+        assert _obj(e, oid).opencloud_space_id is None
+
+
+@pytest.mark.parametrize("wie", STOERUNGEN[:5] + ["ohne_zuordnung"])
+def test_open_account_cannot_register_from_an_unproven_view(medien, wie):
+    _binden(medien, zweck=None)
+    _stoeren(medien, wie)
+    r = _einbinden(medien, agent="OffenerAgent")
+    assert r.status_code == 503 and r.json()["detail"]["code"] == "reference_root_unavailable", r.text
+    assert _anzahl(medien) == 0

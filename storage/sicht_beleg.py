@@ -21,19 +21,44 @@ def eingerichtet() -> bool:
     return bool(os.getenv("STORAGE_REFERENCE_VIEW_OWNERS_DIR", "").strip())
 
 
-def zuordnung_belegt(sicht: Path, mandanten: Iterable[Optional[str]],
-                     space_id: Optional[str] = None) -> Optional[dict]:
-    """The assignment of `sicht` if it is mounted read-only with the assigned
-    space and belongs to one of `mandanten`; otherwise None. With `space_id` it
-    must also still be that space."""
+def space_von(daten: dict) -> str:
+    """The space part of an assignment's ``space_id`` ("<storage>$<space>")."""
+    return str(daten.get("space_id") or "").partition("$")[2]
+
+
+def _zuordnung(sicht: Path, mandanten: Iterable[Optional[str]]) -> Optional[dict]:
+    """The trustworthy assignment of `sicht` to one of `mandanten`, whatever is mounted."""
     from storage import referenz_wurzeln  # imports storage.references
     try:
-        if not os.path.ismount(sicht) or not os.statvfs(sicht).f_flag & os.ST_RDONLY:
-            return None
         daten = referenz_wurzeln.zuordnung(sicht)
-        space = str(daten.get("space_id") or "").partition("$")[2]
-        if not space or opencloud.space_id(sicht) != space or (space_id and space_id != space):
-            return None
-    except (OSError, HTTPException):
+    except HTTPException:
         return None
-    return daten if daten["mandant"] in {m for m in mandanten if m} else None
+    return daten if space_von(daten) and daten["mandant"] in {m for m in mandanten if m} else None
+
+
+def zuordnung_belegt(sicht: Path, mandanten: Iterable[Optional[str]]) -> Optional[dict]:
+    """The assignment of `sicht` if it belongs to one of `mandanten` and is, right
+    now, the read-only mount of its space; otherwise None."""
+    daten = _zuordnung(sicht, mandanten)
+    try:
+        if (daten is None or not os.path.ismount(sicht) or not os.statvfs(sicht).f_flag & os.ST_RDONLY
+                or opencloud.space_id(sicht) != space_von(daten)):
+            return None
+    except OSError:
+        return None
+    return daten
+
+
+def belegt_fuer(sicht: Path, mandanten: Iterable[Optional[str]], space_id: Optional[str]) -> bool:
+    """`sicht` is proven and still shows the space the object was registered from.
+    An object without a recorded space has no proof of its origin: False."""
+    daten = zuordnung_belegt(sicht, mandanten)
+    return bool(space_id) and daten is not None and space_von(daten) == space_id
+
+
+def nur_ausgehaengt(sicht: Path, mandanten: Iterable[Optional[str]], space_id: Optional[str]) -> bool:
+    """The view is merely not mounted: its assignment still names the object's
+    tenant and space. A missing or contradicting assignment is no outage."""
+    daten = _zuordnung(sicht, mandanten)
+    return (bool(space_id) and daten is not None and space_von(daten) == space_id
+            and not os.path.ismount(sicht))

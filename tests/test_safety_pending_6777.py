@@ -44,6 +44,10 @@ def queued(env, monkeypatch, tmp_path):  # noqa: F811
 
 
 def _set(env, oid, **kw):  # noqa: F811
+    """Make the object another file. The verdict of the uploaded one goes with it:
+    depending on libmagic the upload counts as text/plain and is already "completed"."""
+    if {"mime_type", "original_filename"} & set(kw):
+        kw = {"ai_safety_status": None, "ai_safety_rating": None, "ai_danger_potential": None, **kw}
     o = _obj(env, oid)
     for k, v in kw.items():
         setattr(o, k, v)
@@ -143,8 +147,9 @@ def _schreibweise(form, mime):
 @pytest.mark.parametrize("form", SCHREIBWEISEN)
 @pytest.mark.parametrize("mime", AKTIV)
 def test_active_document_waits_in_every_spelling(env, queued, mime, form):  # noqa: F811
-    oid = _upload(env, data=b"<html/>", name="datei.bin", mime="application/octet-stream", public=False)["id"]
-    _set(env, oid, mime_type=_schreibweise(form, mime))
+    oid = _upload(env, data=b"<html/>", name="datei.txt", mime="text/plain", public=False)["id"]
+    assert _obj(env, oid).ai_safety_status == "completed"   # the text/plain start, on every machine
+    _set(env, oid, mime_type=_schreibweise(form, mime), original_filename="datei.bin")
     _publish(env, oid)
     assert _obj(env, oid).ai_safety_status == "pending"
     assert _anonym(env, oid).status_code == 451
