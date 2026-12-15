@@ -750,7 +750,8 @@ Auf dem vod-Host heißt der signierte Weg `/hs/<token>/media/…` ohne `/uploads
 
 oneal läuft nicht über den Kundenlauf, sondern als eigener Dienst unter `/var/www/storage-api` auf aiserver. Unit `storage-api` (uvicorn :8001, User gsgbot) und `celery-worker`, SQLite `/var/lib/storage-api/storage.db`. Ausgerollt wird von Hand per SSH, nie über `deploy-aiserver` in `deploy.yml`: Dessen `git clean -fd` und `reset --hard` würden die lokale `requirements.txt` verwerfen.
 
-- **Stand:** 3e39b32, seit 08.12.2026 19:08:54Z, vorher 38dc938. Go von Alex über #4516.
+- **Stand:** f6036b3, seit 15.12.2026 19:58:31Z (#6803, zweitgeprüft in #6799), vorher 3e39b32 (08.12., #4516).
+- **Heben:** `wechsel.sh <volle SHA>` aus dem Bot-Home von Storage (`oneal-6803/`). Es setzt die abweichende Zeile der `requirements.txt` neu, prüft `import main`, startet beide Units neu und wartet auf Health. Neue Pakete installiert es nicht; vorher `requirements.txt` beider Stände vergleichen.
 - **Lokal abweichend:**
   - `requirements.txt` hat die Zeile für mac-transcoding als lokalen Pfad.
   - `.env` setzt `STORAGE_REFERENCE_ROOTS` und `STORAGE_REFERENCE_TENANT_ROOTS` (gsg unter `/mnt/bilder`).
@@ -766,11 +767,13 @@ oneal läuft nicht über den Kundenlauf, sondern als eigener Dienst unter `/var/
   - `probe.sh`: Health, öffentlich 8739 und Referenz 35537 anonym 200; privat 6615 anonym 403/404, mit gsg-Schlüssel 200; gsg auf `/tenants/keys` 403 (vorher 200); Master 200.
   - `altwerte.sh`: die vier Altwerte aus dem nginx-Riegel direkt an :8001; `kg/stats` 401, 6615 403.
   - `upload-probe.sh`: Hochladen, Lesen und Löschen eines eigenen privaten Probeobjekts.
+  - `oneal-6803/ersetzen-probe.sh`: `replace-image` und `PUT /storage/files/{id}` an einem eigenen Probebild mit dem gsg-Schlüssel, beide 200 (bis 3e39b32: 503, #6788).
 - **Rückweg:**
-  - Ausführen: `rueckweg.sh` aus dem Bot-Home, also `checkout --detach <SHA>`, `.deployed-rev` setzen, beide Units neu starten, Health prüfen.
-  - Sicherung: `/var/backups/storage-api-4516-20261208T190635Z/` (root 700). Darin Code samt venv als tar, `storage.db` (per `.backup`), die alten lokalen Dateien und `HEAD`.
+  - Ausführen: `wechsel.sh` mit der vollen SHA des alten Stands.
+  - Sicherung vor f6036b3: `/var/backups/storage-api-6803-20261215T195745Z/` (root 700). Darin Code ohne venv als tar, `storage.db`, `pip-freeze.txt` und `HEAD`. Das venv ist unverändert; mit venv liegt die Sicherung vom 08.12. unter `storage-api-4516-20261208T190635Z/`.
+  - Zuletzt geprobt am 15.12.2026: zurück auf 3e39b32 Neustart 19:58:24Z, Health 200 um 19:58:27Z; wieder vor auf f6036b3 Neustart 19:58:31Z, Health 200 um 19:58:33Z. 8739 und 35537 beide Male 200.
   - Daten bleiben erhalten: Die neuen Tabellen und Spalten von main stören 38dc938 nicht, gemessen beim Rückweg.
-  - Zuletzt geprobt am 08.12.2026:
+  - Davor geprobt am 08.12.2026:
     - zurück auf 38dc938: Neustart 19:09:50.02Z, Health 200 um 19:09:52.31Z;
     - wieder vor auf 3e39b32: Neustart 19:09:52.55Z, Health 200 um 19:09:57.40Z;
     - Medien 8739 und Referenz 35537 beide Male 200.
