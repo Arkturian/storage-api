@@ -340,6 +340,8 @@ Gemerkt wird nur die Antwort „privat“, 60 s je Konto und Prozess. „Nicht p
 - **Code und Test:** `storage/webseiten_medien.py`, `tests/test_webseiten_medien_7281_n4.py`.
 - **Rückweg:** voriger Commit, keine Migration. Schon registrierte Videos bleiben lesbar, neue werden wieder abgelehnt. Zuletzt geprobt: 15.12.2026 auf arkserver. Zurück auf 90196f1 um 11:16:23Z, Health grün um 11:16:30Z; wieder vor auf ab3a116 um 11:16:37Z, Health grün um 11:16:45Z. Die Worker waren beide Male aktiv.
 
+**Ersetzen bei Dienstkonten (#6788):** Gehört die Datei einem Konto `…@api` (z. B. `system@api` hinter dem MCP-Gateway), ist der Besitzer kein Mensch, und die auth-api kennt ihn nicht. Dann zählen die Bindungen der Datei (`media_grants`): Nennt eine davon einen privaten Agenten oder Menschen, bleibt es bei 422. Nennt keine ein Konto, geht das Ersetzen ohne Nachfrage, wie ein Upload ohne Inhaber. Lässt sich eine nicht auflösen, etwa bei einem gelöschten Agenten, bleibt es bei 503. Bindungen, die nur freigeben (`share…`), zählen nicht. Bis #6788 antwortete jedes Ersetzen einer solchen Datei mit 503. Bei menschlichen Besitzern ist nichts geändert. Grenze: Alte Konten `…@system` gelten weiter als unbekannt (503). Test: `tests/test_privat_ersetzen_6788.py`. Rückweg: voriger Commit, keine Migration.
+
 Beim Stream hält die storage-api höchstens ein Segment (64 KiB) Klartext im Speicher. Ein Segment wird erst verschlüsselt, wenn das nächste Byte da ist; so trägt nur das wirklich letzte die Ende-Marke. Eine abgebrochene Übertragung ergibt deshalb nie eine gültige Datei. Die Prüfsumme `X-Content-SHA256` gilt weiter für den Klartext, die gespeicherte `checksum` ist die des Geheimtexts.
 
 **Konfiguration:**

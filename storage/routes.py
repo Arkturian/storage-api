@@ -2774,8 +2774,22 @@ async def _privat_ersetzen_pruefen(db, current_user, obj) -> None:
     if getattr(obj, "encrypted", False):
         return
     row = db.query(User.email).filter(User.id == obj.owner_user_id).first()
-    if await _privat_pflicht(db, current_user, None, row[0] if row else None):
+    owner_email, scopes = (row[0] if row else None), None
+    from storage.principals import ist_maschinenkonto
+    if ist_maschinenkonto(owner_email):
+        # #6788: no person, the auth-api does not know it (404 = unknown = 503).
+        # Whose file it is say the bindings, e.g. the agent behind the MCP
+        # gateway. Those that only share it name no holder.
+        owner_email, scopes = None, _gebundene_inhaber_scopes(db, obj.id)
+    if await _privat_pflicht(db, current_user, scopes, owner_email):
         raise _privat_unverschluesselt("replacing the bytes of an unencrypted object")
+
+
+def _gebundene_inhaber_scopes(db, object_id: int) -> str:
+    """The scopes an object is bound to, without shares, as a grant_scope list."""
+    from models import MediaGrant
+    rows = db.query(MediaGrant.scope, MediaGrant.granted_via).filter(MediaGrant.object_id == object_id).all()
+    return ",".join(scope for scope, via in rows if not (via or "").startswith("share"))
 
 
 def _privat_unverschluesselt(was: str) -> HTTPException:
