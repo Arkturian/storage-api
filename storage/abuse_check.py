@@ -34,6 +34,8 @@ from typing import Optional, Tuple
 
 import httpx
 
+from storage.medientyp import ist_bild_oder_video, medientyp
+
 # Contract: Post 6255, version 2 (AiApi, reviewed by Jev #6256). The wording
 # is taken over verbatim; change it only together with AiApi.
 QUESTIONS = {
@@ -127,8 +129,7 @@ def shadow() -> bool:
 
 
 def _is_media(obj) -> bool:
-    mime = (getattr(obj, "mime_type", None) or "").lower()
-    return (mime.startswith("image/") or mime.startswith("video/")) and not getattr(obj, "encrypted", False)
+    return ist_bild_oder_video(getattr(obj, "mime_type", None)) and not getattr(obj, "encrypted", False)
 
 
 def needs_check(obj) -> bool:
@@ -161,7 +162,7 @@ def _jpeg_768(data: bytes) -> bytes:
 async def _frames(obj) -> list:
     """768-px JPEGs to judge: the image itself, or 5 frames of a video."""
     path = _source_path(obj)
-    mime = (obj.mime_type or "").lower()
+    mime = medientyp(obj.mime_type)
     if mime.startswith("image/"):
         try:
             return [_jpeg_768(path.read_bytes())]

@@ -1641,37 +1641,10 @@ async def _process_tts_request_from_storage(storage_obj, tts_request):
         db_session.close()
 
 
-_3D_MIMES = ("application/octet-stream", "application/x-3ds")
-_3D_SUFFIXES = (".glb", ".gltf", ".obj", ".fbx", ".dae", ".3ds", ".stl", ".blend", ".usdz")
-_ACTIVE_MIMES = ("text/html", "application/xhtml+xml", "application/javascript", "text/javascript")
-
-
-def _is_3d_model(mime_type: Optional[str], filename: Optional[str]) -> bool:
-    """3D model by MIME type or name (some servers send no proper MIME for them)."""
-    mime = mime_type or ""
-    return (mime.startswith("model/") or mime in _3D_MIMES
-            or (filename or "").lower().endswith(_3D_SUFFIXES))
-
-
-def safety_check_exists(mime_type: Optional[str], filename: Optional[str]) -> bool:
-    """Whether the AI safety pipeline has a check for this kind of file (#6777).
-
-    Only then may ``ai_safety_status`` become "pending": the gate answers 451
-    for a public "pending" object, and without a check nothing ever lifts it.
-    Media and active documents always count, so a misleading file name or a
-    missing branch keeps them blocked instead of letting them through."""
-    mime = (mime_type or "").lower()
-    if mime.startswith(("image/", "video/", "audio/")) or mime in _ACTIVE_MIMES:
-        return True
-    if _is_3d_model(mime, filename):
-        return False
-    return (mime.startswith("text/") or mime in ("application/csv", "application/json")
-            or (filename or "").lower().endswith((".json", ".txt", ".csv")))
-
-
 def status_awaiting_check(obj) -> Optional[str]:
     """ai_safety_status of an object whose content has no valid verdict (any more)."""
-    return "pending" if safety_check_exists(obj.mime_type, obj.original_filename) else None
+    from storage.medientyp import wartet_auf_pruefung
+    return "pending" if wartet_auf_pruefung(obj.mime_type, obj.original_filename) else None
 
 
 async def enqueue_ai_safety_and_transcoding(storage_obj, db=None, skip_ai_safety: bool = False, ai_mode: str = "full") -> None:
@@ -1722,16 +1695,14 @@ async def enqueue_ai_safety_and_transcoding(storage_obj, db=None, skip_ai_safety
         "application/x-yaml",
     }
     ctx = (storage_obj.context or "").lower()
-    mime_lc = (storage_obj.mime_type or "").lower()
+    from storage.medientyp import ist_3d, ist_medium_oder_aktiv, medientyp, wartet_auf_pruefung
+    mime_lc = medientyp(storage_obj.mime_type)  # bare type for every decision below (#6799 M1)
     fname_lc = (storage_obj.original_filename or "").lower()
     # #2916: the context and the file name are chosen by the uploader, so
     # they may only bypass the check for content that is not media or an
     # active document. Before, context="template" let an image, video or HTML
     # file skip the safety check and be marked safe.
-    _media_or_active = (
-        mime_lc.startswith(("image/", "video/", "audio/"))
-        or mime_lc in _ACTIVE_MIMES
-    )
+    _media_or_active = ist_medium_oder_aktiv(mime_lc)
     is_markup = not _media_or_active and (
         ctx in SAFETY_BYPASS_CONTEXTS
         or mime_lc in SAFETY_BYPASS_MIMES
@@ -1777,7 +1748,8 @@ async def enqueue_ai_safety_and_transcoding(storage_obj, db=None, skip_ai_safety
         return
 
     # Skip AI analysis for 3D model files (binary formats that can't be analyzed by vision AI)
-    if _is_3d_model(storage_obj.mime_type, storage_obj.original_filename):
+    # A medium or active document under a 3D name is checked as what it is.
+    if ist_3d(mime_lc, storage_obj.original_filename) and not _media_or_active:
         logger.error(f"⏭️  Skipping AI analysis for 3D model file: {storage_obj.original_filename} (mime: {storage_obj.mime_type})")
         print(f"⏭️  3D model detected - skipping AI analysis for {storage_obj.original_filename}")
         return
@@ -1888,7 +1860,7 @@ async def enqueue_ai_safety_and_transcoding(storage_obj, db=None, skip_ai_safety
         # Only where a check follows (#6777): a PDF used to stay "pending" forever.
         # An HLS zip is checked as a video.
         if ai_mode != "none" and (
-                safety_check_exists(storage_obj.mime_type, storage_obj.original_filename)
+                wartet_auf_pruefung(mime_lc, storage_obj.original_filename)
                 or (storage_obj.metadata_json or {}).get("is_hls_result")):
             try:
                 from database import SessionLocal as _SL
@@ -1955,8 +1927,7 @@ async def enqueue_ai_safety_and_transcoding(storage_obj, db=None, skip_ai_safety
         
         # Check if this is a pre-transcoded video zip file (HLS result)
         is_hls_result = (storage_obj.metadata_json and storage_obj.metadata_json.get('is_hls_result', False))
-        if (storage_obj.mime_type and 
-            (storage_obj.mime_type == "application/zip" or storage_obj.mime_type == "application/x-zip-compressed") and 
+        if (mime_lc in ("application/zip", "application/x-zip-compressed") and 
             storage_obj.original_filename and storage_obj.original_filename.lower().endswith('.zip') and
             is_hls_result):
             
@@ -2046,9 +2017,9 @@ async def enqueue_ai_safety_and_transcoding(storage_obj, db=None, skip_ai_safety
             else:
                 print(f"!!! CRITICAL: Invalid pre-transcoded video zip: {validation_result['error']}")
                 
-        elif storage_obj.mime_type and storage_obj.mime_type.startswith("video/"):
+        elif mime_lc.startswith("video/"):
             # Check if this is actually an audio-only WebM file
-            if storage_obj.mime_type == "video/webm" and _is_audio_only_webm_helper(file_path):
+            if mime_lc == "video/webm" and _is_audio_only_webm_helper(file_path):
                 # Process as audio instead of video (#4763 M2: only when analysis was asked for)
                 if ai_mode != "none":
                     _enqueue_ai_task(storage_obj.id, "audio", str(file_path), storage_obj.original_filename, ai_mode)
@@ -2075,7 +2046,7 @@ async def enqueue_ai_safety_and_transcoding(storage_obj, db=None, skip_ai_safety
                     from storage.transcoding_helper import TranscodingHelper
 
                     is_enabled = TranscodingHelper.is_enabled()
-                    should_transcode = TranscodingHelper.should_transcode(storage_obj.mime_type)
+                    should_transcode = TranscodingHelper.should_transcode(mime_lc)
                     logger.error(f"   TranscodingHelper.is_enabled() = {is_enabled}")
                     logger.error(f"   TranscodingHelper.should_transcode('{storage_obj.mime_type}') = {should_transcode}")
 
@@ -2094,7 +2065,7 @@ async def enqueue_ai_safety_and_transcoding(storage_obj, db=None, skip_ai_safety
                     traceback.print_exc()
                     # Don't fail the upload if transcoding fails to start
                         
-        elif storage_obj.mime_type and storage_obj.mime_type.startswith("image/"):
+        elif mime_lc.startswith("image/"):
             # Image processing - resize and optimize for AI safety analysis
             if ai_mode != "none":
                 ai_image_dir = _AI_SCRATCH_ROOT / f"ai_images_{storage_obj.id}"
@@ -2123,7 +2094,7 @@ async def enqueue_ai_safety_and_transcoding(storage_obj, db=None, skip_ai_safety
                 _enqueue_ai_task(storage_obj.id, "image", str(ai_image_dir), storage_obj.original_filename, ai_mode)
                 print(f"--- SUCCESS: Image queued for AI analysis: {file_path}")
             
-        elif storage_obj.mime_type and storage_obj.mime_type.startswith("audio/"):
+        elif mime_lc.startswith("audio/"):
             # Audio processing - queue for AI transcription and analysis
             if ai_mode != "none":
                 _enqueue_ai_task(storage_obj.id, "audio", str(file_path), storage_obj.original_filename, ai_mode)
@@ -2131,8 +2102,7 @@ async def enqueue_ai_safety_and_transcoding(storage_obj, db=None, skip_ai_safety
                     external_handed_off = True  # #3243: the worker reads and removes it
                 print(f"--- SUCCESS: Audio queued for AI analysis: {file_path}")
             
-        elif (storage_obj.mime_type and (storage_obj.mime_type.startswith("text/") or
-                                          storage_obj.mime_type in ("application/csv", "application/json"))) or \
+        elif (mime_lc.startswith("text/") or mime_lc in ("application/csv", "application/json")) or \
              (storage_obj.original_filename and (storage_obj.original_filename.lower().endswith('.json') or
                                                   storage_obj.original_filename.lower().endswith('.txt') or
                                                   storage_obj.original_filename.lower().endswith('.csv'))):

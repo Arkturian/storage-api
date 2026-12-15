@@ -128,3 +128,80 @@ def test_unsafe_verdict_still_blocks(env, queued):  # noqa: F811
     _set(env, oid, ai_safety_status="completed", ai_safety_rating="unsafe", ai_danger_potential=10)
     _publish(env, oid)
     assert _anonym(env, oid).status_code == 451
+
+
+# --- #6799 M1: the client writes the MIME text, only the bare type counts -----------
+
+AKTIV = ["application/xhtml+xml", "application/javascript", "text/javascript", "text/html", "application/x-javascript"]
+SCHREIBWEISEN = ["{}; charset=utf-8", "{};charset=ISO-8859-1", " {} ", "{} ; x=1", "GROSS"]
+
+
+def _schreibweise(form, mime):
+    return mime.upper() + "; Charset=UTF-8" if form == "GROSS" else form.format(mime)
+
+
+@pytest.mark.parametrize("form", SCHREIBWEISEN)
+@pytest.mark.parametrize("mime", AKTIV)
+def test_active_document_waits_in_every_spelling(env, queued, mime, form):  # noqa: F811
+    oid = _upload(env, data=b"<html/>", name="datei.bin", mime="application/octet-stream", public=False)["id"]
+    _set(env, oid, mime_type=_schreibweise(form, mime))
+    _publish(env, oid)
+    assert _obj(env, oid).ai_safety_status == "pending"
+    assert _anonym(env, oid).status_code == 451
+
+
+@pytest.mark.parametrize("mime", AKTIV + ["image/png"])
+def test_replaced_active_document_waits_with_parameters(env, queued, monkeypatch, mime):  # noqa: F811
+    from storage.service import generic_storage
+    oid = _upload(env, data=GLB, name="modell.glb", mime="application/octet-stream")["id"]
+    monkeypatch.setattr(generic_storage, "_detect_mime_type", lambda *a, **k: mime + "; charset=utf-8")
+    r = env.c.put(f"/storage/files/{oid}", files={"file": ("datei.bin", b"<html/>", mime)})
+    assert r.status_code == 200, r.text
+    assert _obj(env, oid).ai_safety_status == "pending"
+    assert _anonym(env, oid).status_code == 451
+
+
+@pytest.mark.parametrize("mime,name", [
+    ("application/unbekannt", "datei.bin"), (None, "datei"), ("application/octet-stream", "seite.xhtml"),
+    ("application/octet-stream", "skript.js"), ("application/pdf", "seite.HTML "), ("text/html, image/png", "x"),
+    ("application/unbekannt", "modell.glb"),
+])
+def test_unknown_or_misnamed_files_wait(env, queued, mime, name):  # noqa: F811
+    oid = _upload(env, data=b"irgendwas", name="datei.bin", mime="application/octet-stream", public=False)["id"]
+    _set(env, oid, mime_type=mime, original_filename=name)
+    _publish(env, oid)
+    assert _obj(env, oid).ai_safety_status == "pending"
+    assert _anonym(env, oid).status_code == 451
+
+
+def test_known_kind_with_parameters_is_served(env, queued):  # noqa: F811
+    oid = _upload(env, data=PDF, name="heft.pdf", mime="application/pdf", public=False)["id"]
+    _set(env, oid, mime_type="Application/PDF; version=1.7")
+    _publish(env, oid)
+    assert _obj(env, oid).ai_safety_status is None and _anonym(env, oid).status_code == 200
+
+
+def test_markup_bypass_does_not_take_active_documents_with_parameters(env, queued):  # noqa: F811
+    """context="template" marked "text/html; charset=utf-8" as safe without a check."""
+    oid = _upload(env, data=b"<html/>", name="seite.html", mime="text/html", public=False)["id"]
+    _set(env, oid, mime_type="text/html; charset=utf-8", context="template")
+    _publish(env, oid)
+    o = _obj(env, oid)
+    assert o.ai_safety_status == "pending" and o.ai_safety_rating != "safe"
+
+
+def test_abuse_check_sees_the_image_behind_a_padded_type(env, queued):  # noqa: F811
+    oid = _upload(env, public=False)["id"]
+    _set(env, oid, mime_type=" Image/PNG ; x=1", abuse_status=None)
+    env.state["answer"] = env.A.CheckUnavailable("http 503")
+    _publish(env, oid)
+    o = _obj(env, oid)
+    assert not o.is_public and o.public_pending
+
+
+def test_image_under_a_3d_name_is_really_checked(env, queued, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("ABUSE_CHECK_ENABLED", "0")
+    oid = _upload(env, name="bild.png", public=False)["id"]
+    _set(env, oid, original_filename="bild.glb", mime_type="image/png")
+    _publish(env, oid)
+    assert queued == [("process_safety_check_only", oid)]

@@ -145,7 +145,8 @@ Zuletzt geprobt: 01.12.2026 auf arkserver. Zurück auf a6b2f85 um 01:30:30Z, Hea
 
 **Zweck:** Steht eine öffentliche Datei auf `ai_safety_status=pending`, bekommt sie anonym niemand (451 `safety_pending`), bis die Prüfung fertig ist. Für 3D-Dateien, PDF, Office-Dateien und Archive gibt es keine solche Prüfung. Bis #6777 bekamen sie den Vermerk trotzdem, beim Veröffentlichen (`PATCH`), beim Ersetzen des Inhalts (`PUT /storage/files/{id}`) und, außer 3D, beim Upload mit KI-Prüfung. Sie blieben dann für immer gesperrt.
 
-- **Regel:** `storage.service.safety_check_exists` sagt, ob es für eine Dateiart eine Prüfung gibt. Nur dann setzt der Dienst `pending`, sonst bleibt der Status leer.
+- **Regel:** `storage/medientyp.py` führt eine Liste bekannter Arten ohne Prüfung (3D, PDF, Office, Archive, Schriften, `application/octet-stream`). Nur sie bekommen kein `pending`. Alles andere wartet, auch jede unbekannte Art.
+- **Medientyp:** Verglichen wird überall der Typ ohne Parameter, ohne Leerzeichen und klein geschrieben. `application/xhtml+xml; charset=utf-8` gilt als aktives Dokument (Befund M1, #6799). Das gilt auch für die Missbrauchsprüfung und die Ausnahme für Markup.
 - **Unverändert streng:** Bilder, Videos, Ton, Text und aktive Dokumente (HTML, XHTML, JavaScript) warten weiter, auch unter einem irreführenden Dateinamen. `requires_safety_verdict` sperrt weiter ohne Urteil, ein Urteil `unsafe` ebenso. Die Missbrauchsprüfung (#3329) für Bilder und Videos ist nicht berührt.
 - **Bestand:** Alte Vermerke räumt der Code nicht von selbst weg. Wer eine solche Datei neu veröffentlicht, löst den Vermerk dabei.
 - **Prüfen:** `tests/test_safety_pending_6777.py`.
