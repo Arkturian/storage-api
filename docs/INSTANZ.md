@@ -179,13 +179,13 @@ Zuletzt geprobt: 01.12.2026 auf arkserver. Zurück auf a6b2f85 um 01:30:30Z, Hea
 | `STORAGE_REFERENCE_TENANT_ROOTS` | Kundeninstanz: Kundenlauf aus `~/agentos-tenants/<instanz>/storage-referenzen.yaml` (`referenz_wurzeln: {<mandant>: [<pfad>, …]}`, am Steuerrechner, Cloud-release), nur solange die Funktion `storage_referenzen` in der Config-API für die Instanz `an` ist | Wurzeln je Mandantenschlüssel, `mandant=/pfad;mandant=/pfad2` |
 | `STORAGE_REFERENCE_ROOTS_DIR` | am Kern: dasselbe Drop-in, `/etc/storage-api/referenz-wurzeln.d` (storageapi:storageapi 0755) | Wurzeln je Mandant zur Laufzeit: eine Datei je Mandant, ein Pfad je Zeile, bei jedem Zugriff gelesen. Eine Datei, die Gruppe oder andere schreiben dürfen, wird verworfen. Leer heißt aus. |
 | `STORAGE_REFERENCE_ROOT_PARENTS` | am Kern: dasselbe Drop-in, `/srv/opencloud-views` | Nur darunter nimmt der Onboarding-Aufruf eine Wurzel an, durch `:` getrennt |
-| `STORAGE_REFERENCE_VIEW_OWNERS_DIR` | am Kern: dasselbe Drop-in, `/etc/opencloud-views.d` (root:root 0755, schreibt FileSyncs Onboarding I11) | Zuordnung Sicht → Mandant, `<binding>.json` = `{"mandant", "space_id", "sicht"}`; nur Dateien von root, für Gruppe und andere nicht schreibbar |
+| `STORAGE_REFERENCE_VIEW_OWNERS_DIR` | am Kern: dasselbe Drop-in, `/etc/opencloud-views.d` (root:root 0755, schreibt FileSyncs Onboarding I11) | Zuordnung Sicht → Mandant, `<binding>.json` = `{"mandant", "space_id", "sicht"}`, wahlweise `art` (#6443) und `zweck` (#6762); nur Dateien von root, für Gruppe und andere nicht schreibbar |
 
 - **Leer oder nicht gesetzt heißt aus:** Registrieren ergibt 403 `reference_forbidden`.
 - **Drive-Bereiche eines Kunden (Projekt 67, seit 11.12.2026):** Die Wurzel ist FileSyncs schreibgeschützte bindfs-Sicht eines eigenen Projekt-Space, `<mandant>=/srv/opencloud-views/<binding>`, zum Beispiel `user-2a7bf30361d8=/srv/opencloud-views/mario-homepage`. Ein persönliches Laufwerk wird nie eingebunden.
   - Die Sicht braucht `mirror=www-data:storageapi:storageworker`. storage-api liefert aus, der HLS-Task liest als `storageworker`.
   - Sie darf **nicht** `xattr-none` tragen: OpenCloud-Objekte erkennt storage-api an `user.oc.id`. Ohne die Kennung antworteten die Pilotobjekte am 11.12. mit 404 `file_missing` (seit #6443: 410 `reference_missing`).
-  - Private Konten mit Verschlüsselungspflicht bekommen keine Referenzen (422 `privat_konto_unverschluesselt`).
+  - Private Konten mit Verschlüsselungspflicht bekommen keine Referenzen (422 `privat_konto_unverschluesselt`). Einzige Ausnahme sind Videos aus „Webseiten-Medien“, siehe „Private Konten“.
   - Ein persönliches OpenCloud-Laufwerk (`…/storage/users/users`) ist nie eine Wurzel. Der Code verwirft es aus jeder Quelle, auch aus env (Projekt 67 / I7).
 - **Hinter dem MCP-Gateway** zählt der Mandant des Aufrufers (`X-Caller-Tenant`, geglaubt nur vom Gateway- bzw. Hauptschlüssel), nie der Schlüssel des Gateways selbst. Ein Agent bekommt also nie die Admin-Wurzeln. Beim Lesen gelten zusätzlich die Wurzeln des `origin_tenant` des Objekts.
 - Bis 01.12.2026 standen die Pfade des Kerns als Vorgabe im Code. Das galt auf jeder Instanz, auch auf Kundeninstanzen.
@@ -315,12 +315,20 @@ Ein einziger privater Inhaber macht den ganzen Upload privat.
 |---|---|
 | `POST /storage/upload`, `POST /storage/upload-ticket` (+ `PUT`), `POST /storage/upload-chunk` | wird verschlüsselt abgelegt |
 | `PUT /storage/upload-stream` (bis 2 GiB) | wird beim Eintreffen verschlüsselt: Schlüssel vor dem ersten Byte, auf die Platte kommt nur Geheimtext (`media-enc/<mandant>/.<key>.part`, dann umbenannt). Den Status fragt sie vor dem Lesen des Körpers. |
-| `/upload` mit `storage_mode` reference/external, HLS-Ergebnis, `owner_email` oder ohne Bytes | 422 `privat_konto_unverschluesselt` |
+| `/upload` mit `storage_mode` reference/external, HLS-Ergebnis, `owner_email` oder ohne Bytes | 422 `privat_konto_unverschluesselt`, außer Videos aus „Webseiten-Medien“ (unten) |
 | `POST /storage/fetch` | 422 `privat_konto_unverschluesselt` |
 | `PUT /storage/files/{id}`, `POST /storage/objects/{id}/replace-image` auf ein unverschlüsseltes Objekt | 422 `privat_konto_unverschluesselt` |
 | Status nicht feststellbar (auth-api nicht erreichbar, Fehler, 404, Scope nicht auflösbar, keine Dienstidentität) | 503 `privat_status_unbekannt`, nichts wird gespeichert |
 
 Gemerkt wird nur die Antwort „privat“, 60 s je Konto und Prozess. „Nicht privat“ fragt die storage-api vor jedem Upload neu (#4868): Wird ein Konto privat, verschlüsselt schon der nächste Upload, in jedem Prozess. Ein gemerktes „privat“ verschlüsselt nach dem Umschalten auf offen höchstens 60 s zu oft; das ist die sichere Richtung. „Unbekannt“ wird nicht gemerkt. Ein Upload ohne Inhaber fragt nicht nach. Folge: Je Upload eines offenen Kontos mit Inhaber geht eine Abfrage an die auth-api (I3).
+
+**Ausnahme: Videos aus „Webseiten-Medien“ (Projekt 67 / N4, #6762, freigegeben von Alex):** Wählt ein Kunde im Kundenstart „Drive“ und „Veröffentlichen“, entsteht ein eigener Drive-Bereich für Webseiten-Medien. Ein Video daraus darf ein Agent seines privaten Kontos als Referenz registrieren. Stream und Vorschaubilder liegen dann unverschlüsselt im Speicher. Das Objekt bleibt privat und geht nur signiert hinaus.
+- **Kennzeichen:** `"zweck": "webseiten-medien"` in der root-eigenen Zuordnung der Sicht (`STORAGE_REFERENCE_VIEW_OWNERS_DIR`). Das schreibt nur FileSyncs `kundenbereich anlegen --zweck webseiten-medien`, und nur für einen neuen Bereich. Fehlt es oder steht etwas anderes darin, bleibt es beim 422. `art: webseite` genügt nicht.
+- **Erlaubt** ist nur `storage_mode=reference` mit `reference_path`, ohne Bytes, `private=true`, nicht öffentlich, ohne Stufe, `ai_mode=none`, ohne `analyze`, `ai_tasks`, `transcribe_audio`, `owner_email`, `external_uri` und HLS-Ergebnis.
+- **Der Pfad** muss ohne Symlink und ohne Umweg auf eine Datei in der eingehängten Sicht zeigen. Der Mandant der Zuordnung muss der geprüfte Mandant des Aufrufers sein (`X-Caller-Tenant`). Danach gilt die Wurzelprüfung wie sonst.
+- **Grenze:** Ein Video erkennt die storage-api hier an der Dateiendung.
+- **Code und Test:** `storage/webseiten_medien.py`, `tests/test_webseiten_medien_7281_n4.py`.
+- **Rückweg:** voriger Commit, keine Migration. Schon registrierte Videos bleiben lesbar, neue werden wieder abgelehnt.
 
 Beim Stream hält die storage-api höchstens ein Segment (64 KiB) Klartext im Speicher. Ein Segment wird erst verschlüsselt, wenn das nächste Byte da ist; so trägt nur das wirklich letzte die Ende-Marke. Eine abgebrochene Übertragung ergibt deshalb nie eine gültige Datei. Die Prüfsumme `X-Content-SHA256` gilt weiter für den Klartext, die gespeicherte `checksum` ist die des Geheimtexts.
 

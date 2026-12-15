@@ -647,6 +647,7 @@ from storage.service import generic_storage, bulk_delete_objects, GenericStorage
 from storage.external_proxy import fetch_external_file, external_cache
 from storage import upstreams as _upstreams
 from storage import webseiten as _webseiten
+from storage import webseiten_medien as _webseiten_medien  # 7281/N4
 from storage.url_builder import build_share_url, build_storage_urls, get_base_url_from_request, with_public_prefix
 from storage import abuse_check as _abuse  # #3329 (c)
 from storage import references as _references
@@ -3008,15 +3009,24 @@ async def upload_file(
     if not encrypted and await _privat_pflicht(db, current_user, grant_scope, owner_email):
         # Projekt 39 N1: a private account's upload is always stored encrypted,
         # whatever the caller asked for. Ways that cannot be encrypted are refused.
-        if storage_mode != "copy" or reference_path or external_uri:
-            raise _privat_unverschluesselt(f"storage_mode={storage_mode}")
-        if hls_result or reference_id:
-            raise _privat_unverschluesselt("an HLS result")
-        if owner_email:
-            raise _privat_unverschluesselt("an upload for another owner (owner_email)")
-        if file is None:
-            raise _privat_unverschluesselt("a path-only upload")
-        encrypted = True
+        # 7281/N4 (#6762): the one exception is a private, unanalysed reference
+        # to a video in the customer's own "Webseiten-Medien" area.
+        ausnahme = (
+            storage_mode == "reference" and file is None and private and not is_public
+            and ai_mode == "none"
+            and not (external_uri or hls_result or reference_id or owner_email or analyze
+                     or ai_tasks or transcribe_audio or visibility_level)
+            and _webseiten_medien.video_erlaubt(reference_path, _origin_tenant.trusted(db)))
+        if not ausnahme:
+            if storage_mode != "copy" or reference_path or external_uri:
+                raise _privat_unverschluesselt(f"storage_mode={storage_mode}")
+            if hls_result or reference_id:
+                raise _privat_unverschluesselt("an HLS result")
+            if owner_email:
+                raise _privat_unverschluesselt("an upload for another owner (owner_email)")
+            if file is None:
+                raise _privat_unverschluesselt("a path-only upload")
+            encrypted = True
     if encrypted:
         _check_encrypted_upload(storage_mode, reference_path, external_uri, hls_result, reference_id,
                                 owner_email, file)

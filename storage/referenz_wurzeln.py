@@ -99,8 +99,8 @@ def _form(pfad: str) -> Path:
 _VERTRAUTE_UIDS = frozenset({0})
 
 
-def sicht_mandant(sicht: Path) -> str:
-    """The tenant a mounted view belongs to, from its root-owned assignment file."""
+def zuordnung(sicht: Path) -> dict:
+    """The root-owned assignment of a view, with at least {"mandant", "sicht"}; an HTTPException if not trustworthy."""
     raw = os.getenv("STORAGE_REFERENCE_VIEW_OWNERS_DIR", "").strip()
     if not raw:
         raise _fehler(503, "wurzel_verzeichnis_aus", "view owners are not configured here")
@@ -121,7 +121,12 @@ def sicht_mandant(sicht: Path) -> str:
     mandant = daten.get("mandant") if isinstance(daten, dict) else None
     if not isinstance(mandant, str) or daten.get("sicht") != str(sicht):
         raise _fehler(422, "sicht_ohne_zuordnung", "the owner assignment does not name this view")
-    return mandant
+    return daten
+
+
+def sicht_mandant(sicht: Path) -> str:
+    """The tenant a mounted view belongs to, from its root-owned assignment file."""
+    return zuordnung(sicht)["mandant"]
 
 
 def pfad_pruefen(pfad: str, mandant: str) -> Path:
