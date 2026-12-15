@@ -226,6 +226,12 @@ Zuletzt geprobt: 01.12.2026 auf arkserver. Zurück auf a6b2f85 um 01:30:30Z, Hea
 - Referenzen außerhalb der Sichten haben keine Kennung und bleiben am Pfad.
 - **Rückweg:** voriger Commit, keine Migration. Der alte Code liest am gespeicherten Pfad weiter und antwortet nach einem Umbenennen mit 404 `file_missing`.
 
+**Sicht belegen (#6799 M2):** Liegt eine Referenz in einer Sicht unter `OPENCLOUD_VIEWS_ROOT` und ist `STORAGE_REFERENCE_VIEW_OWNERS_DIR` gesetzt, prüft der Dienst vor jedem Lesen der Quelle, was dort eingehängt ist (`storage/sicht_beleg.py`): nur lesend, der zugeordnete Space (`user.oc.space.id`), derselbe Space wie beim Registrieren, Zuordnung von root für den Mandanten des Objekts. Das gilt für Auslieferung, Vorschaubilder, Transkodieren und Prüfungen.
+- Passt etwas nicht: 503 `reference_root_unavailable`. Das Objekt gilt nicht als gelöscht und läuft weiter, sobald die richtige Sicht wieder da ist.
+- Ein fertiger HLS-Stream läuft weiter, wenn die Sicht nur nicht eingehängt ist. Ist etwas anderes oder schreibbar eingehängt, ist er gesperrt.
+- Ohne die Variable (Kundeninstanzen) bleibt es beim bisherigen Verhalten.
+- **Rückweg:** voriger Commit. Bestehende Referenzen werden dann wieder ohne diesen Beleg gelesen.
+
 **Onboarding-Aufruf (Projekt 67 / I7, mit I11/I12 abgestimmt):** Ein neuer Kunde bekommt bei FileSync (I11) einen eigenen Drive-Projektbereich und eine schreibgeschützte bindfs-Sicht. FileSyncs Skript gibt `{"mandant", "space_id", "sicht", "geaendert"}` aus. Danach trägt cloud-api (I12) die Sicht hier als Wurzel ein, ohne Neustart und ohne root:
 
 | Aufruf | Wirkung |
@@ -336,7 +342,7 @@ Gemerkt wird nur die Antwort „privat“, 60 s je Konto und Prozess. „Nicht p
 **Ausnahme: Videos aus „Webseiten-Medien“ (Projekt 67 / N4, #6762, freigegeben von Alex):** Wählt ein Kunde im Kundenstart „Drive“ und „Veröffentlichen“, entsteht ein eigener Drive-Bereich für Webseiten-Medien. Ein Video daraus darf ein Agent seines privaten Kontos als Referenz registrieren. Stream und Vorschaubilder liegen dann unverschlüsselt im Speicher. Das Objekt bleibt privat und geht nur signiert hinaus.
 - **Kennzeichen:** `"zweck": "webseiten-medien"` in der root-eigenen Zuordnung der Sicht (`STORAGE_REFERENCE_VIEW_OWNERS_DIR`). Das schreibt nur FileSyncs `kundenbereich anlegen --zweck webseiten-medien`, und nur für einen neuen Bereich. Fehlt es oder steht etwas anderes darin, bleibt es beim 422. `art: webseite` genügt nicht.
 - **Erlaubt** ist nur `storage_mode=reference` mit `reference_path`, ohne Bytes, `private=true`, nicht öffentlich, ohne Stufe, `ai_mode=none`, ohne `analyze`, `ai_tasks`, `transcribe_audio`, `owner_email`, `external_uri` und HLS-Ergebnis.
-- **Der Pfad** muss ohne Symlink und ohne Umweg auf eine Datei in der eingehängten Sicht zeigen. Eingehängt sein muss wirklich der Space aus der Zuordnung (`user.oc.space.id` der Sicht = Teil nach `$` in `space_id`), und zwar nur lesend (`statvfs`, `ST_RDONLY`). Geprüft wird das bei jedem Registrieren, nicht aus der Zuordnung geschlossen. Der Mandant der Zuordnung muss der geprüfte Mandant des Aufrufers sein (`X-Caller-Tenant`). Danach gilt die Wurzelprüfung wie sonst.
+- **Der Pfad** muss ohne Symlink und ohne Umweg auf eine Datei in der eingehängten Sicht zeigen. Eingehängt sein muss wirklich der Space aus der Zuordnung (`user.oc.space.id` der Sicht = Teil nach `$` in `space_id`), und zwar nur lesend (`statvfs`, `ST_RDONLY`). Geprüft wird das bei jedem Registrieren und bei jedem späteren Lesen der Quelle (unten). Der Mandant der Zuordnung muss der geprüfte Mandant des Aufrufers sein (`X-Caller-Tenant`). Danach gilt die Wurzelprüfung wie sonst.
 - **Grenze:** Ein Video erkennt die storage-api hier an der Dateiendung.
 - **Code und Test:** `storage/webseiten_medien.py`, `tests/test_webseiten_medien_7281_n4.py`.
 - **Rückweg:** voriger Commit, keine Migration. Schon registrierte Videos bleiben lesbar, neue werden wieder abgelehnt. Zuletzt geprobt: 15.12.2026 auf arkserver. Zurück auf 90196f1 um 11:16:23Z, Health grün um 11:16:30Z; wieder vor auf ab3a116 um 11:16:37Z, Health grün um 11:16:45Z. Die Worker waren beide Male aktiv.

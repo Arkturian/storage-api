@@ -42,7 +42,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Optional
 
-from storage import drive_kennung, opencloud
+from storage import drive_kennung, opencloud, sicht_beleg
 from storage.opencloud import STATE_MISSING, STATE_OK, _sha256_of, invalidate_derivatives
 
 logger = logging.getLogger(__name__)
@@ -166,6 +166,20 @@ def read_roots_for(obj) -> list:
     return roots + [opencloud.views_root(), opencloud.projects_root()]
 
 
+def view_vouched(obj) -> bool:
+    """False if the object's Drive view is not, right now, the read-only mount of
+    the space it was assigned (#6799 M2). True for references outside the views."""
+    sicht = drive_kennung.sicht_von(Path(obj.reference_path))
+    if sicht is None or not sicht_beleg.eingerichtet():
+        return True
+    mandanten = (getattr(obj, "tenant_id", None), getattr(obj, "origin_tenant", None))
+    if sicht_beleg.zuordnung_belegt(sicht, mandanten, getattr(obj, "opencloud_space_id", None)) is not None:
+        return True
+    logger.warning("view %s of reference object %s is not the read-only mount of its space — not read",
+                   sicht.name, getattr(obj, "id", "?"))
+    return False
+
+
 def locate(obj) -> drive_kennung.Fund:
     """Where the object's file lies now (not yet checked against the roots).
 
@@ -192,6 +206,8 @@ def path_at_read(obj) -> Optional[Path]:
     # A relative reference_path is only a label (copy-mode sync scripts key
     # their manifest by it); resolving it would depend on the service's cwd.
     if not obj.reference_path or not Path(obj.reference_path).is_absolute():
+        return None
+    if not view_vouched(obj):
         return None
     found = locate(obj).path
     if found is None:
@@ -324,6 +340,10 @@ def check(obj, db, *, resolve: Callable[[object], Optional[Path]], now: Optional
         return res
     now = now or _utcnow
     stored = Path(obj.reference_path)
+    if not view_vouched(obj):
+        # Not the files this object was registered from: no read, no verdict.
+        res.root_unavailable = True
+        return res
     real = resolve(obj)
     if real is None:
         state = _absence(obj)
@@ -433,6 +453,11 @@ def source_for_stream(obj) -> StreamSource:
         res.blocked = True
         return res
     if not is_path_reference(obj):
+        return res
+    if not view_vouched(obj):
+        # Unmounted: the finished stream stays, as for every root. Something
+        # else mounted there, or writable: nothing vouches for the object.
+        res.blocked = os.path.ismount(drive_kennung.sicht_von(Path(obj.reference_path)))
         return res
     real = path_at_read(obj)
     if real is None:

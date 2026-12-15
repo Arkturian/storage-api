@@ -14,25 +14,12 @@ can turn another area into one. Without the field everything stays refused.
 from __future__ import annotations
 
 import mimetypes
-import os
 from pathlib import Path
 from typing import Optional
 
-from fastapi import HTTPException
-
-from storage import drive_kennung, opencloud, referenz_wurzeln
+from storage import drive_kennung, sicht_beleg
 
 ZWECK = "webseiten-medien"
-
-
-def _zugeordnete_sicht(sicht: Path, zuordnung: dict) -> bool:
-    """What is mounted at the view right now is the assigned space, read-only.
-
-    ``zweck`` only says what the area was made for; a later wrong mount must
-    not lend its files the right of this area (FileSync, ReviewCodex M2)."""
-    space = str(zuordnung.get("space_id") or "").partition("$")[2]
-    return (bool(space) and opencloud.space_id(sicht) == space
-            and bool(os.statvfs(sicht).f_flag & os.ST_RDONLY))
 
 
 def video_erlaubt(reference_path: Optional[str], mandant: Optional[str]) -> bool:
@@ -42,16 +29,15 @@ def video_erlaubt(reference_path: Optional[str], mandant: Optional[str]) -> bool
         return False
     pfad = Path(reference_path)
     sicht = drive_kennung.sicht_von(pfad)
-    if sicht is None or not os.path.ismount(sicht):
+    if sicht is None:
         return False
     try:
         if pfad.resolve(strict=True) != pfad or not pfad.is_file():
             return False  # a symlink or a detour could lead out of the area
-        zuordnung = referenz_wurzeln.zuordnung(sicht)
-        if zuordnung.get("zweck") != ZWECK or zuordnung["mandant"] != mandant:
-            return False
-        if not _zugeordnete_sicht(sicht, zuordnung):
-            return False
-    except (OSError, RuntimeError, HTTPException):
+    except (OSError, RuntimeError):
+        return False
+    # ``zweck`` says what the area was made for, the proof what is mounted there.
+    zuordnung = sicht_beleg.zuordnung_belegt(sicht, [mandant])
+    if zuordnung is None or zuordnung.get("zweck") != ZWECK:
         return False
     return (mimetypes.guess_type(pfad.name)[0] or "").startswith("video/")

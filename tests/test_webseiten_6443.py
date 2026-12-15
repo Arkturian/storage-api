@@ -10,6 +10,7 @@ import os
 import sys
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -55,6 +56,9 @@ def web(env, monkeypatch):  # noqa: F811
     monkeypatch.setenv("STORAGE_REFERENCE_VIEW_OWNERS_DIR", str(owners))
     monkeypatch.setattr(referenz_wurzeln, "_VERTRAUTE_UIDS", frozenset({os.getuid()}), raising=False)
     gemountet = set()
+    echt_statvfs = os.statvfs
+    monkeypatch.setattr(os, "statvfs", lambda p: SimpleNamespace(f_flag=os.ST_RDONLY)
+                        if isinstance(p, Path) and p in gemountet else echt_statvfs(p))
     monkeypatch.setattr(os.path, "ismount", lambda p: Path(p) in gemountet)
     env.update(owners=owners, gemountet=gemountet)
     return env
@@ -63,6 +67,7 @@ def web(env, monkeypatch):  # noqa: F811
 def _bereich(e, name, art="webseite", mandant="kunde67", mode=0o644, mounted=True):
     sicht = e["views"] / name
     (sicht / ".oc-nodes").mkdir(parents=True, exist_ok=True)   # as in every real view
+    os.setxattr(str(sicht), "user.oc.space.id", SPACE.partition("$")[2].encode())   # read-only bindfs of its space
     daten = {"mandant": mandant, "space_id": SPACE, "sicht": str(sicht)}
     if art is not None:
         daten["art"] = art

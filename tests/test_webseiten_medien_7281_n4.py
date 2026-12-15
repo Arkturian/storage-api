@@ -206,3 +206,80 @@ def test_open_account_needs_no_marked_area(medien):
     _binden(medien, zweck=None)
     r = _einbinden(medien, agent="OffenerAgent")
     assert r.status_code == 200, r.text
+
+
+# --- #6799 M2: the proof holds at every later use of the source, not only at registration ---
+
+def _stoeren(e, wie):
+    sicht = e["view"]
+    if wie == "anderer_space":
+        e["space"][sicht] = "fremd"
+    elif wie == "ohne_space_kennung":
+        e["space"][sicht] = None
+    elif wie == "schreibbar":
+        e["flags"][sicht] = 0
+    elif wie == "nicht_eingehaengt":
+        e["mounts"].clear()
+    elif wie == "anderer_mandant":
+        _binden(e, mandant="anderer-kunde")
+    elif wie == "neuer_space_zugeordnet":
+        _binden(e, space_id="a$neu")
+        e["space"][sicht] = "neu"
+    elif wie == "ohne_zuordnung":
+        (e["owners"] / f"{sicht.name}.json").unlink()
+
+
+STOERUNGEN = ["anderer_space", "ohne_space_kennung", "schreibbar", "nicht_eingehaengt", "anderer_mandant",
+              "neuer_space_zugeordnet", "ohne_zuordnung"]
+
+
+def _lesen(e, oid, **params):
+    from test_referenz_hls_7281_i7 import MASTER
+    return e["c"].get(f"/storage/media/{oid}", headers={"X-API-KEY": MASTER}, params=params)
+
+
+@pytest.fixture
+def eingebunden(medien):
+    oid = _einbinden(medien).json()["id"]
+    s = medien["S"]()
+    s.get(StorageObject, oid).opencloud_space_id = "b"  # as remember_id stores it from the real attribute
+    s.commit()
+    s.close()
+    assert _lesen(medien, oid).status_code == 200
+    medien["oid"] = oid
+    return medien
+
+
+@pytest.mark.parametrize("wie", STOERUNGEN)
+def test_registered_video_is_not_read_from_another_mount(eingebunden, wie):
+    from storage import references
+    e, oid = eingebunden, eingebunden["oid"]
+    _stoeren(e, wie)
+    r = _lesen(e, oid)
+    assert r.status_code == 503 and r.json()["detail"]["code"] == "reference_root_unavailable", r.text
+    assert _lesen(e, oid, width=32, format="jpg").status_code == 503      # nothing derived from it either
+    o = _obj(e, oid)
+    assert references.path_at_read(o) is None                             # source of transcoding and checks
+    assert o.reference_state == "ok", "a wrong mount is no deleted file"
+
+
+def test_reading_goes_on_when_the_right_mount_is_back(eingebunden):
+    e, oid = eingebunden, eingebunden["oid"]
+    e["flags"][e["view"]] = 0
+    assert _lesen(e, oid).status_code == 503
+    e["flags"][e["view"]] = os.ST_RDONLY
+    assert _lesen(e, oid).status_code == 200
+
+
+@pytest.mark.parametrize("wie,gesperrt", [("anderer_space", True), ("schreibbar", True), ("nicht_eingehaengt", False)])
+def test_stream_of_a_replaced_mount_is_blocked(eingebunden, wie, gesperrt):
+    from storage import references
+    _stoeren(eingebunden, wie)
+    assert references.source_for_stream(_obj(eingebunden, eingebunden["oid"])).blocked is gesperrt
+
+
+def test_views_without_assignments_read_as_before(eingebunden, monkeypatch):
+    """A customer instance without STORAGE_REFERENCE_VIEW_OWNERS_DIR."""
+    monkeypatch.delenv("STORAGE_REFERENCE_VIEW_OWNERS_DIR")
+    eingebunden["flags"][eingebunden["view"]] = 0
+    assert _lesen(eingebunden, eingebunden["oid"]).status_code == 200
