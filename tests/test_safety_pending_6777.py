@@ -162,7 +162,7 @@ def test_replaced_active_document_waits_with_parameters(env, queued, monkeypatch
 
 
 @pytest.mark.parametrize("mime,name", [
-    ("application/unbekannt", "datei.bin"), (None, "datei"), ("application/octet-stream", "seite.xhtml"),
+    ("application/unbekannt", "datei.bin"), ("", "datei"), ("application/octet-stream", "seite.xhtml"),
     ("application/octet-stream", "skript.js"), ("application/pdf", "seite.HTML "), ("text/html, image/png", "x"),
     ("application/unbekannt", "modell.glb"),
 ])
