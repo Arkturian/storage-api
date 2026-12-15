@@ -328,7 +328,7 @@ Gemerkt wird nur die Antwort „privat“, 60 s je Konto und Prozess. „Nicht p
 - **Der Pfad** muss ohne Symlink und ohne Umweg auf eine Datei in der eingehängten Sicht zeigen. Eingehängt sein muss wirklich der Space aus der Zuordnung (`user.oc.space.id` der Sicht = Teil nach `$` in `space_id`), und zwar nur lesend (`statvfs`, `ST_RDONLY`). Geprüft wird das bei jedem Registrieren, nicht aus der Zuordnung geschlossen. Der Mandant der Zuordnung muss der geprüfte Mandant des Aufrufers sein (`X-Caller-Tenant`). Danach gilt die Wurzelprüfung wie sonst.
 - **Grenze:** Ein Video erkennt die storage-api hier an der Dateiendung.
 - **Code und Test:** `storage/webseiten_medien.py`, `tests/test_webseiten_medien_7281_n4.py`.
-- **Rückweg:** voriger Commit, keine Migration. Schon registrierte Videos bleiben lesbar, neue werden wieder abgelehnt.
+- **Rückweg:** voriger Commit, keine Migration. Schon registrierte Videos bleiben lesbar, neue werden wieder abgelehnt. Zuletzt geprobt: 15.12.2026 auf arkserver. Zurück auf 90196f1 um 11:16:23Z, Health grün um 11:16:30Z; wieder vor auf ab3a116 um 11:16:37Z, Health grün um 11:16:45Z. Die Worker waren beide Male aktiv.
 
 Beim Stream hält die storage-api höchstens ein Segment (64 KiB) Klartext im Speicher. Ein Segment wird erst verschlüsselt, wenn das nächste Byte da ist; so trägt nur das wirklich letzte die Ende-Marke. Eine abgebrochene Übertragung ergibt deshalb nie eine gültige Datei. Die Prüfsumme `X-Content-SHA256` gilt weiter für den Klartext, die gespeicherte `checksum` ist die des Geheimtexts.
 
