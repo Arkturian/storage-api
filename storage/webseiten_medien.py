@@ -20,7 +20,7 @@ from typing import Optional
 
 from fastapi import HTTPException
 
-from storage import drive_kennung, referenz_wurzeln
+from storage import drive_kennung, opencloud, referenz_wurzeln
 
 ZWECK = "webseiten-medien"
 
@@ -41,5 +41,10 @@ def video_erlaubt(reference_path: Optional[str], mandant: Optional[str]) -> bool
     except (OSError, RuntimeError, HTTPException):
         return False
     if zuordnung.get("zweck") != ZWECK or zuordnung["mandant"] != mandant:
+        return False
+    # The space really mounted here must be the assigned one (FileSync 3e70516f):
+    # a wrong mount must not lend its files the right of this area.
+    space = str(zuordnung.get("space_id") or "").partition("$")[2]
+    if not space or opencloud.space_id(sicht) != space:
         return False
     return (mimetypes.guess_type(pfad.name)[0] or "").startswith("video/")

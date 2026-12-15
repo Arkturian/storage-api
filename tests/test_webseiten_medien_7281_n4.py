@@ -3,7 +3,8 @@ from the Drive area "Webseiten-Medien" in place, and nothing else.
 
 Real REST path through main.app with the MCP gateway's key, as
 assets_register_reference calls it (grant_scope of the agent, X-Caller-Tenant).
-Only the auth-api question and the mount check are replaced; no credentials.
+Only the auth-api question, the mount check and the space id attribute of the
+view root are replaced; no credentials.
 """
 import json
 import os
@@ -38,6 +39,9 @@ def medien(env, monkeypatch):  # noqa: F811
     echt = os.path.ismount
     monkeypatch.setattr(os.path, "ismount", lambda p: Path(p) in env["mounts"] or echt(p))
     env["mounts"] = {env["view"]}
+    from storage import opencloud
+    env["space"] = {env["view"]: "b"}
+    monkeypatch.setattr(opencloud, "space_id", lambda root: env["space"].get(Path(root)))
     env["owners"] = owners
     _binden(env)
     env["film"] = env["view"] / "Videos" / "film.mp4"
@@ -121,6 +125,19 @@ def test_area_without_assignment_or_mount_stays_refused(medien):
     _abgelehnt(medien, _einbinden(medien))
     medien["mounts"].add(medien["view"])
     (medien["owners"] / f"{medien['view'].name}.json").unlink()
+    _abgelehnt(medien, _einbinden(medien))
+
+
+@pytest.mark.parametrize("eingehaengt", ["anderer-space", None])
+def test_another_space_mounted_on_the_view_stays_refused(medien, eingehaengt):
+    medien["space"][medien["view"]] = eingehaengt
+    _abgelehnt(medien, _einbinden(medien))
+
+
+@pytest.mark.parametrize("space_id", [None, "", "b", "a$"])
+def test_assignment_without_a_space_stays_refused(medien, space_id):
+    medien["space"][medien["view"]] = None if space_id != "b" else "b"
+    _binden(medien, space_id=space_id)
     _abgelehnt(medien, _einbinden(medien))
 
 
