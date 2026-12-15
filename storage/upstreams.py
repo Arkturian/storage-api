@@ -451,14 +451,14 @@ async def anlegen(db, quelle: Quelle, eintrag: dict, fassung: Fassung):
 async def erneuern(db, obj, eintrag: dict, fassung: Fassung) -> None:
     """New version or back in the album: the new web version replaces the file."""
     from storage.cache_files import atomic_target
-    from storage.opencloud import invalidate_derivatives
+    from storage.cache_files import drop_derivatives
 
     datei = objekt_datei(obj)
     if datei.suffix.lstrip(".") != fassung.ext:
         raise UpstreamFehler(f"{eintrag['id']}: type changed from {datei.suffix} to .{fassung.ext}")
     with atomic_target(datei) as tmp:
         shutil.move(str(fassung.pfad), tmp)
-    invalidate_derivatives(obj)
+    drop_derivatives(obj)
     _hls_weg(obj)
     obj.checksum, obj.file_size_bytes, obj.mime_type = fassung.checksum, fassung.groesse, fassung.mime
     if fassung.breite:
@@ -476,7 +476,7 @@ async def erneuern(db, obj, eintrag: dict, fassung: Fassung) -> None:
 
 def entziehen(db, obj) -> None:
     """Out of the album: off the net. The object stays, its files go."""
-    from storage.opencloud import invalidate_derivatives
+    from storage.cache_files import drop_derivatives
 
     obj.reference_state = STATE_ENTZOGEN
     obj.is_public = False
@@ -485,7 +485,7 @@ def entziehen(db, obj) -> None:
     obj.metadata_json = md
     db.commit()   # off the net first, then the files
     objekt_datei(obj).unlink(missing_ok=True)
-    invalidate_derivatives(obj)
+    drop_derivatives(obj)
     _hls_weg(obj)
     db.commit()
 

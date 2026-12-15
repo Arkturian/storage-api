@@ -37,6 +37,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterator, List, Optional
 
+from storage.cache_files import drop_derivatives
+
 logger = logging.getLogger(__name__)
 
 XATTR_ID = "user.oc.id"
@@ -204,31 +206,6 @@ def is_opencloud_object(obj) -> bool:
     return getattr(obj, "storage_mode", None) == "reference" and bool(getattr(obj, "opencloud_file_id", None))
 
 
-def invalidate_derivatives(obj) -> int:
-    """Drop every cached derivative of obj so the next request renders from the new bytes."""
-    from storage.service import generic_storage
-
-    tenant = obj.tenant_id or "arkturian"
-    stem = Path(obj.object_key).stem if obj.object_key else None
-    patterns = [f"oriented_{obj.id}.jpg", f"vidframe_{obj.id}_*", f"aud_{obj.id}_*"]
-    if stem:
-        patterns += [f"web_{stem}*", f"thumb_{stem}*", f"pdfpreview_{stem}_*", f"glb_{stem}_*"]
-    removed = 0
-    dirs = {generic_storage.webview_dir, generic_storage.webview_dir / tenant,
-            generic_storage.thumbnails_dir, generic_storage.thumbnails_dir / tenant}
-    for d in dirs:
-        if not d.exists():
-            continue
-        for pat in patterns:
-            for f in d.glob(pat):
-                try:
-                    f.unlink()
-                    removed += 1
-                except OSError:
-                    pass
-    return removed
-
-
 @dataclass
 class RefreshResult:
     path: Optional[Path]
@@ -278,7 +255,7 @@ def refresh_reference(obj, db, *, at: Optional[Path] = None, commit: bool = True
             res.unreadable = True
             return res
         if checksum != obj.checksum or st.st_size != obj.file_size_bytes:
-            invalidate_derivatives(obj)
+            drop_derivatives(obj)
             obj.checksum = checksum
             obj.file_size_bytes = st.st_size
             res.changed = True

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+
 from storage import origin_tenant as _origin_tenant
 from typing import Optional
 from sqlalchemy.orm import Session
@@ -218,7 +220,6 @@ async def update_file_and_record(
         # #3230: fresh DEK, same object_key; the name is carried over.
         from storage.encryption import decrypt_filename, unwrap_dek
         tenant = storage_obj.tenant_id or "arkturian"
-        import asyncio
         old_dek, _ = await asyncio.to_thread(unwrap_dek, storage_obj)  # KMS call off the event loop
         name = decrypt_filename(storage_obj.enc_filename, old_dek, object_key=storage_obj.object_key, tenant=tenant) \
             if storage_obj.enc_filename else ""
@@ -265,4 +266,7 @@ async def update_file_and_record(
         storage_obj.context = context
     db.commit()
     db.refresh(storage_obj)
+    # #6928: frames, variants and converted audio still show the old bytes.
+    from storage.cache_files import drop_derivatives
+    await asyncio.to_thread(drop_derivatives, storage_obj)  # scans a large folder
     return storage_obj

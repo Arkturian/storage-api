@@ -16,7 +16,7 @@ profile stay, the original in the Drive is never touched.
 * Nothing to remove: the original is served, no second file exists.
 
 The clean file lies beside the other derivatives (``web_<stem>_rein_…``), so
-opencloud.invalidate_derivatives drops it with them. Fail closed: what cannot
+cache_files.drop_derivatives drops it with them. Fail closed: what cannot
 be cleaned is not published and not served (BereinigungFehler).
 
 Not covered: audio tags, PDF and Office properties, SVG and GIF comments.

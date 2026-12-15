@@ -43,7 +43,8 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from storage import drive_kennung, opencloud, sicht_beleg
-from storage.opencloud import STATE_MISSING, STATE_OK, _sha256_of, invalidate_derivatives
+from storage.cache_files import drop_derivatives
+from storage.opencloud import STATE_MISSING, STATE_OK, _sha256_of
 
 logger = logging.getLogger(__name__)
 
@@ -431,7 +432,7 @@ def _rehash(obj, real: Path, st, now: Clock) -> bool:
     checksum = _sha256_of(real)
     if checksum == obj.checksum and st.st_size == obj.file_size_bytes:
         return False  # touched, same bytes
-    invalidate_derivatives(obj)
+    drop_derivatives(obj)
     obj.checksum = checksum
     obj.file_size_bytes = st.st_size
     obj.reference_changed_at = now()

@@ -572,6 +572,13 @@ Varianten (`format`, `variant`, `width`, Trim), Videobilder, Audio-Umwandlungen,
 - **Prüfen:** `tests/test_cache_atomic_5290.py` (zweiter Abruf während des Erzeugens, leere Altdatei, Fehler ohne Rest).
 - **Rückweg:** Release zurück, keine Daten. Liegen gebliebene `.tmp-*` darf man löschen.
 
+**Nach einem Austausch neu (#6928):** Wird eine Datei an Ort und Stelle ersetzt (`PUT /storage/files/{id}`, `POST /storage/objects/{id}/replace-image`, geänderte Referenz, neue Fassung aus einem Upstream), entfernt `cache_files.drop_derivatives` alle ihre abgeleiteten Dateien. Der nächste Abruf baut sie aus den neuen Bytes. Bis 15.12.2026 räumte `PUT` nichts weg, die Vorschau zeigte das alte Bild.
+
+- Die Namen aller Arten stehen nur in `derivative_prefixes`. Kommt eine neue Art von Ableitung dazu, gehört ihr Name dorthin.
+- Lässt sich eine Datei nicht löschen, steht eine Warnung im Log. Sie liefert dann weiter das alte Bild.
+- **Grenze:** Baut ein Abruf genau während des Austauschs eine Vorschau aus den alten Bytes und legt sie erst nach dem Aufräumen ab, bleibt sie liegen. `refresh=true` erneuert sie.
+- **Rückweg:** voriger Commit, keine Migration.
+
 ## Varianten vergrößern nie (#5429)
 
 Eine Größengrenze verkleinert nur: `variant=thumbnail` (320), `medium` und `large` bzw. ohne Angabe (1920), `display_for=figma-feed` (1024) und `width` oder `height` allein. Ein kleineres Bild kommt in seiner Originalgröße zurück, im gewünschten Format. Bis 07.12.2026 wurde es auf die Grenze hochgerechnet, etwa 120×40 auf 1920×640, und erschien im Portal aufgeblasen und unscharf. `width` **und** `height` zusammen sind eine ausdrückliche Zielbox und bleiben wie bisher.
