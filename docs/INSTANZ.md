@@ -725,6 +725,10 @@ Die PDF-Themes einer Instanz liegen in der Collection `pdf-themes` (#5605, Entsc
 
 **Arbeiter:** `celery -A celery_app worker -n transcoding@%h --queues=transcoding --concurrency=1 --prefetch-multiplier=1 --max-tasks-per-child=20` mit `CELERY_TASK_MODULES=tasks.transcoding`, dann lädt er die KI-Aufgaben nicht. Benutzer wie die storage-api; er schreibt in `STORAGE_UPLOAD_DIR` und in die Datenbank und liest die Drive-Sichten. Grenzen (`Nice`, `CPUQuota`, `MemoryMax`) setzt die Unit. Einrichten übernimmt der Kundenlauf.
 
+**KI-Arbeiter (`STORAGE_KI_ARBEITER`):** Nur mit `STORAGE_KI_ARBEITER=an` werden KI-Aufgaben (`ai_analysis`, `embeddings`) eingereiht. Ohne den Wert, so auf Kundeninstanzen, wird nichts eingereiht und kein Objekt auf `pending` gesetzt. Sonst stünde es für immer auf 451, und ein später gestarteter Arbeiter arbeitete einen bezahlten Rückstand ab. Ein ausdrücklicher Auftrag (`ai_mode` außer `none`, `analyze`, `analyze-async`) bekommt vor dem Speichern 503 `ki_nicht_eingerichtet`. `/health` meldet `ki_arbeiter`. **Am Kern und auf oneal muss `STORAGE_KI_ARBEITER=an` in der `.env` des Code-Ordners stehen, bevor dieser Stand ausgerollt wird.** Alle Dienste der storage-api lesen sie über `config.py`.
+
+**Zeitgrenze:** Der Task bricht nach 55 min ab (`soft_time_limit`), `transcoding_error` sagt das. Anhalten des Arbeiters: `KillSignal=SIGQUIT`, dann legt Celery die Aufgabe zurück (Kundenlauf).
+
 **Sichtbarer Grund:** Gibt es keine Umwandlung (Modus aus, ffmpeg fehlt, Paket fehlt) oder ist die Warteschlange nicht erreichbar, bekommt das Video `transcoding_status=nicht_eingerichtet` und den Grund in `transcoding_error`. Das Hochladen scheitert daran nicht. Webseiten-Abgleich und Upstream reihen solche Objekte beim nächsten Lauf wieder ein.
 
 **Bestand:** `python scripts/hls_nachholen.py [--mandant …] [--auch-fehlgeschlagen] [--apply]` im Code-Ordner, als Benutzer und mit der `.env` der storage-api. Ohne `--apply` wird nur gezählt. Referenzen werden vorher wie beim Registrieren geprüft.

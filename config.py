@@ -103,6 +103,10 @@ class Settings:
 
     # Transcoding Settings
     TRANSCODING_MODE: str = os.getenv("TRANSCODING_MODE", "local")  # local, remote, lokal (#7000), disabled
+    # #7000: does this instance run a worker for the AI tasks (ai_analysis, embeddings)?
+    # Without one nothing is queued: a queued task would wait for nobody and the
+    # object stay "pending". Off unless set; the core sets it.
+    STORAGE_KI_ARBEITER: bool = os.getenv("STORAGE_KI_ARBEITER", "aus").strip().lower() in ("an", "1", "true", "ja")
     # #7000: longest video the "lokal" mode converts, in seconds.
     TRANSCODING_MAX_SEKUNDEN: int = int(os.getenv("TRANSCODING_MAX_SEKUNDEN", "3600"))
     TRANSCODING_API_URL: Optional[str] = os.getenv("TRANSCODING_API_URL")

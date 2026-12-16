@@ -168,3 +168,68 @@ def test_task_modules_from_the_environment(monkeypatch):
     finally:
         monkeypatch.delenv("CELERY_TASK_MODULES")
         importlib.reload(celery_app)
+
+
+@pytest.fixture
+def ohne_ki(lokal):
+    from config import settings
+    lokal["mp"].setattr(settings, "STORAGE_KI_ARBEITER", False, raising=False)
+    return lokal
+
+
+def _bild():
+    import base64
+    return base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
+
+
+def test_without_ai_worker_explicit_analysis_is_refused_before_storing(ohne_ki):
+    s = ohne_ki["S"]()
+    vorher = s.query(StorageObject).count()
+    s.close()
+    r = ohne_ki["c"].post("/storage/upload", headers={"X-API-KEY": KUNDE}, files={"file": ("b.png", _bild(), "image/png")},
+                          data={"is_public": "true", "ai_mode": "safety", "reuse_existing": "false"})
+    assert (r.status_code, r.json()["detail"]["code"]) == (503, "ki_nicht_eingerichtet"), r.text
+    s = ohne_ki["S"]()
+    assert s.query(StorageObject).count() == vorher
+    s.close()
+
+
+def test_without_ai_worker_publishing_queues_nothing_and_blocks_nothing(ohne_ki, monkeypatch):
+    """Going public asks for a check on its own; with nobody to run it the image
+    must not wait for good (it stayed 451 'pending' before)."""
+    import types
+    from types import SimpleNamespace
+    calls = []
+    fake = types.ModuleType("tasks.ai_analysis")
+    for name in ("process_safety_check_only", "process_vision_analysis_only", "process_image_analysis",
+                 "process_video_analysis", "process_text_analysis"):
+        setattr(fake, name, SimpleNamespace(delay=lambda *a, _n=name: calls.append(_n)))
+    monkeypatch.setitem(sys.modules, "tasks.ai_analysis", fake)
+    r = ohne_ki["c"].post("/storage/upload", headers={"X-API-KEY": KUNDE}, files={"file": ("b.png", _bild(), "image/png")},
+                          data={"is_public": "false", "ai_mode": "none", "reuse_existing": "false"})
+    oid = r.json()["id"]
+    assert ohne_ki["c"].patch(f"/storage/objects/{oid}", headers={"X-API-KEY": KUNDE},
+                              json={"is_public": True}).status_code == 200
+    assert calls == [] and _obj(ohne_ki, oid).ai_safety_status != "pending"
+
+
+def test_health_says_whether_ai_tasks_are_queued(lokal):
+    from config import settings
+    assert lokal["c"].get("/health").json()["ki_arbeiter"] is True
+    lokal["mp"].setattr(settings, "STORAGE_KI_ARBEITER", False, raising=False)
+    assert lokal["c"].get("/health").json()["ki_arbeiter"] is False
+
+
+def test_time_limit_is_named(lokal, tmp_path):
+    from storage import transcoding_helper as T
+
+    class SoftTimeLimitExceeded(Exception):
+        pass
+
+    def zu_lang(*a, **k):
+        raise SoftTimeLimitExceeded()
+
+    oid = _hochladen(lokal, _video(tmp_path / "q.mp4", sekunden=1))
+    lokal["mp"].setattr(T.TranscodingHelper, "transcode_video_sync", staticmethod(zu_lang))
+    _laufen(lokal, oid)
+    assert "time limit (55 min)" in _obj(lokal, oid).transcoding_error

@@ -67,6 +67,13 @@ def pruefen(request, db, *, verlangt: bool) -> None:
     """Raise 403 when a narrowed gateway caller asks for paid AI without the right."""
     if not verlangt:
         return
+    from config import settings
+    if not settings.STORAGE_KI_ARBEITER:
+        # #7000: refused before anything is stored, the analysis would never run here.
+        raise HTTPException(status_code=503, detail={
+            "error": "this instance has no AI analysis; upload with ai_mode=none (or analyze=false)",
+            "code": "ki_nicht_eingerichtet",
+        })
     from storage import grant_restrict
 
     if not grant_restrict.current_scope():

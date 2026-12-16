@@ -1643,7 +1643,10 @@ async def _process_tts_request_from_storage(storage_obj, tts_request):
 
 def status_awaiting_check(obj) -> Optional[str]:
     """ai_safety_status of an object whose content has no valid verdict (any more)."""
+    from config import settings
     from storage.medientyp import wartet_auf_pruefung
+    if not settings.STORAGE_KI_ARBEITER:
+        return None  # #7000: no check exists here, nothing would ever lift "pending"
     return "pending" if wartet_auf_pruefung(obj.mime_type, obj.original_filename) else None
 
 
@@ -1684,6 +1687,13 @@ async def enqueue_ai_safety_and_transcoding(storage_obj, db=None, skip_ai_safety
 
     # Convert legacy skip_ai_safety to ai_mode
     if skip_ai_safety:
+        ai_mode = "none"
+    from config import settings as _settings
+    if ai_mode != "none" and not _settings.STORAGE_KI_ARBEITER:
+        # #7000: nobody takes AI tasks on this instance. Queuing them would leave
+        # the object "pending" for good and start a paid backlog once a worker
+        # appears. Explicit requests are refused earlier (ki_recht).
+        logger.warning(f"no AI worker on this instance: object {storage_obj.id} gets no analysis ({ai_mode})")
         ai_mode = "none"
 
     # Skip AI analysis for markup/source-code contexts that are clearly not

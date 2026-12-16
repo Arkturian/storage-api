@@ -572,7 +572,9 @@ def health():
     # or credential detail, and no KMS call: health stays cheap.
     from storage.encryption import load_config as _load_encryption_config
     return {"status": "healthy", "service": "storage-api", "commit": STARTUP_COMMIT,
-            "encryption_ready": _load_encryption_config().serving}
+            "encryption_ready": _load_encryption_config().serving,
+            # #7000: whether AI tasks are queued here at all (STORAGE_KI_ARBEITER)
+            "ki_arbeiter": bool(settings.STORAGE_KI_ARBEITER)}
 
 if __name__ == "__main__":
     import uvicorn

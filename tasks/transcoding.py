@@ -154,7 +154,10 @@ def _process_video_transcoding_impl(storage_object_id: int, source_path: Optiona
             storage_obj = db.get(StorageObject, storage_object_id)
             if storage_obj:
                 storage_obj.transcoding_status = "failed"
-                storage_obj.transcoding_error = str(e)
+                # #7000: Celery's soft limit raises with an empty text; say what happened.
+                storage_obj.transcoding_error = (
+                    "transcoding stopped at the worker's time limit (55 min)"
+                    if type(e).__name__ == "SoftTimeLimitExceeded" else str(e))
                 db.commit()
         except Exception as db_error:
             logger.error(f"Failed to update DB with error: {db_error}")

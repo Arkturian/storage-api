@@ -31,3 +31,11 @@ def _private_accounts_switch_off(monkeypatch):
         raise AssertionError("switch is off; the auth-api must not be asked")
 
     monkeypatch.setattr(privat, "_tor", privat.PrivatTor(privat.PrivatKonten(_never), lambda: False), raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _ki_worker_present(monkeypatch):
+    """#7000: the tests describe an instance with an AI worker, as the core.
+    The cases without one switch it off themselves."""
+    from config import settings
+    monkeypatch.setattr(settings, "STORAGE_KI_ARBEITER", True, raising=False)
