@@ -7,6 +7,7 @@ runner (its uid stands in for root), ismount is answered by the test.
 import asyncio
 import json
 import os
+import subprocess
 import sys
 import uuid
 from pathlib import Path
@@ -280,6 +281,40 @@ def test_queue_down_stops_no_other_file_and_is_made_up_for(web, monkeypatch):
     assert out["bereiche"][0]["fehler"] == [] and len(web["queued"]) == 1
     _lauf(web)
     assert len(web["queued"]) == 1, "queued once, not on every run"
+
+
+def test_changed_video_with_a_stream_and_queue_down_is_made_up_for_once(web, monkeypatch):
+    """#7000 M1: new bytes in a video that already has a stream, queue down. The
+    attempt says so (not "queued" for nobody) and the next run queues it once."""
+    sicht = _bereich(web, "kunde-web")
+    vid = sicht / "a-film.mp4"
+    _video(vid)
+    _mit_id(vid)
+    _lauf(web)
+    (film,) = _alle(web)
+    s = web["S"]()
+    o = s.get(StorageObject, film.id)
+    o.transcoding_status, o.hls_url = "completed", "https://x/media/arkserver/a_transcoded/master.m3u8"
+    s.commit()
+    s.close()
+    queued_vorher = len(web["queued"])
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc=duration=2:size=64x64:rate=5",
+                    "-pix_fmt", "yuv420p", str(vid)], check=True, timeout=60)  # other bytes, same file and Drive id
+    app = sys.modules["celery_app"].app
+    echt = app.send_task
+
+    def kaputt(*a, **kw):
+        raise ConnectionError("broker down")
+
+    monkeypatch.setattr(type(app), "send_task", staticmethod(kaputt), raising=False)
+    _lauf(web)
+    (film,) = _alle(web)
+    assert film.transcoding_status == "nicht_eingerichtet" and "queue not reachable" in film.transcoding_error
+    monkeypatch.setattr(type(app), "send_task", staticmethod(echt), raising=False)
+    _lauf(web)
+    assert len(web["queued"]) == queued_vorher + 1 and _alle(web)[0].transcoding_status == "queued"
+    _lauf(web)
+    assert len(web["queued"]) == queued_vorher + 1, "made up for once, not on every run"
 
 
 def _gateway(e, kunde, **params):

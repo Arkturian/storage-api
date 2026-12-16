@@ -63,14 +63,18 @@ TRANSCODING_TASK = "tasks.transcoding.process_video_transcoding"   # as register
 NICHT_EINGERICHTET = "nicht_eingerichtet"
 
 
-def _vermerken(storage_object_id: int, grund: str) -> None:
-    """#7000: say on the object why no stream comes, instead of nothing."""
+def _vermerken(storage_object_id: int, auftrag: str, grund: str) -> None:
+    """#7000: this queuing attempt failed; the object says why, whether or not
+    an older stream exists. Only if the object still shows exactly this attempt
+    (still "queued", same stamp): a later attempt, a running or a finished job
+    is left alone."""
     from database import SessionLocal
     from models import StorageObject
     db_session = SessionLocal()
     try:
         obj = db_session.get(StorageObject, storage_object_id)
-        if obj is not None and not obj.hls_url:
+        if (obj is not None and obj.transcoding_status == "queued"
+                and (obj.metadata_json or {}).get("transcoding_queued_at") == auftrag):
             obj.transcoding_status = NICHT_EINGERICHTET
             obj.transcoding_error = grund
             db_session.commit()
@@ -106,7 +110,8 @@ def enqueue_transcoding(storage_object_id: int, source_path: Optional[Path] = No
             return False
         obj.transcoding_status = "queued"
         md = dict(obj.metadata_json or {})
-        md["transcoding_queued_at"] = datetime.now(timezone.utc).isoformat()
+        auftrag = datetime.now(timezone.utc).isoformat()
+        md["transcoding_queued_at"] = auftrag
         obj.metadata_json = md
         db_session.commit()
     finally:
@@ -118,7 +123,7 @@ def enqueue_transcoding(storage_object_id: int, source_path: Optional[Path] = No
     except Exception as exc:
         # #7000: the upload stays; the object says why it has no stream. Sync
         # runs queue objects in this state again, as before with no status.
-        _vermerken(storage_object_id, f"transcoding queue not reachable: {type(exc).__name__}")
+        _vermerken(storage_object_id, auftrag, f"transcoding queue not reachable: {type(exc).__name__}")
         raise
     return True
 
@@ -208,7 +213,9 @@ class TranscodingHelper:
             bool: True if transcoding was started/succeeded
         """
         if TranscodingHelper.ist_lokal():
-            return await asyncio.to_thread(_lokal_umwandeln, source_path, output_dir, storage_object_id)
+            # Same thread as the caller, never a helper thread: a time limit
+            # raised in the task must stop the run (#7000, review M2).
+            return _lokal_umwandeln(source_path, output_dir, storage_object_id)
         if not TRANSCODING_AVAILABLE:
             logging.error("Transcoding requested but package not available")
             return False
@@ -498,6 +505,13 @@ class TranscodingHelper:
         Returns:
             bool: True if transcoding succeeded
         """
+        if TranscodingHelper.ist_lokal():
+            # #7000: directly in the task's thread. Celery's soft time limit is
+            # raised here; subprocess.run then kills ffmpeg and hls_lokal leaves
+            # the target as it was. No thread can finish later and write
+            # "completed" after the task reported "failed".
+            return _lokal_umwandeln(source_path, output_dir, storage_object_id)
+
         import asyncio
 
         # Run async function in event loop

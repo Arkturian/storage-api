@@ -16,6 +16,17 @@ for p in _candidates:
     except Exception:
         pass
 
+def _schalter(name: str, vorgabe: str) -> bool:
+    """an/aus switch from the environment. Anything else is a configuration
+    error and stops the start (#7000): a typo must not silently mean "aus"."""
+    wert = os.getenv(name, vorgabe).strip().lower()
+    if wert in ("an", "1", "true", "ja"):
+        return True
+    if wert in ("aus", "0", "false", "nein", ""):
+        return False
+    raise ValueError(f"{name}={wert!r} is neither an nor aus")
+
+
 _DATA_DIR_ENV = os.getenv("STORAGE_DATA_DIR")
 if _DATA_DIR_ENV:
     _DATA_DIR = Path(_DATA_DIR_ENV).expanduser()
@@ -106,7 +117,7 @@ class Settings:
     # #7000: does this instance run a worker for the AI tasks (ai_analysis, embeddings)?
     # Without one nothing is queued: a queued task would wait for nobody and the
     # object stay "pending". Off unless set; the core sets it.
-    STORAGE_KI_ARBEITER: bool = os.getenv("STORAGE_KI_ARBEITER", "aus").strip().lower() in ("an", "1", "true", "ja")
+    STORAGE_KI_ARBEITER: bool = _schalter("STORAGE_KI_ARBEITER", "aus")
     # #7000: longest video the "lokal" mode converts, in seconds.
     TRANSCODING_MAX_SEKUNDEN: int = int(os.getenv("TRANSCODING_MAX_SEKUNDEN", "3600"))
     TRANSCODING_API_URL: Optional[str] = os.getenv("TRANSCODING_API_URL")

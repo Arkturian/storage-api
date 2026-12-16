@@ -735,7 +735,9 @@ Die PDF-Themes einer Instanz liegen in der Collection `pdf-themes` (#5605, Entsc
 
 **Prüfen:** `celery -A celery_app inspect active_queues -d transcoding@<host> --timeout 5` (mit `.env` und `CELERY_TASK_MODULES=tasks.transcoding`) nennt die Warteschlange `transcoding`. Tests: `tests/test_hls_lokal_7000.py`.
 
-**Rückweg:** voriger Commit, keine Migration. Objekte mit `nicht_eingerichtet` bleiben so stehen und werden wie Objekte ohne Status behandelt.
+**Rückweg:** voriger Commit, keine Migration. Der vorige Stand kennt `nicht_eingerichtet` nicht und holt solche Objekte nicht selbst nach. Nach dem Zurückgehen deshalb einmal als Benutzer der storage-api: `sqlite3 <storage.db> "UPDATE storage_objects SET transcoding_status=NULL, transcoding_error=NULL WHERE transcoding_status='nicht_eingerichtet'"`. Danach reihen Abgleich und Upstream sie wieder ein.
+
+**Grenzen:** Steht ein Video mit älterem Stream auf `nicht_eingerichtet` (neue Bytes, Warteschlange fehlte), zeigt `/storage/media` den alten Stream nicht mehr an, bis die neue Umwandlung fertig ist. Ein `STORAGE_KI_ARBEITER` außer an/aus hält den Start an (`ValueError`). Nach dem Ausrollen am Kern und auf oneal `/health` auf `ki_arbeiter: true` prüfen.
 
 ## HLS privater Videos nur signiert (#6125)
 

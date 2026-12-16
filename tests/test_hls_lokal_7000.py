@@ -233,3 +233,51 @@ def test_time_limit_is_named(lokal, tmp_path):
     lokal["mp"].setattr(T.TranscodingHelper, "transcode_video_sync", staticmethod(zu_lang))
     _laufen(lokal, oid)
     assert "time limit (55 min)" in _obj(lokal, oid).transcoding_error
+
+
+def test_time_limit_during_ffmpeg_stops_the_run_for_good(lokal, tmp_path):
+    """#7000 M2: the soft limit arrives while ffmpeg runs. Nothing may finish
+    later: no stream swapped in, no "completed" after "failed"."""
+    import signal
+    import time
+
+    class SoftTimeLimitExceeded(Exception):
+        pass
+
+    def ausloesen(*_):
+        raise SoftTimeLimitExceeded()
+
+    oid = _hochladen(lokal, _video(tmp_path / "q.mp4", 1920, 1080, sekunden=20))
+    from storage.transcoding_helper import hls_output_dir
+    ordner = hls_output_dir(_obj(lokal, oid))
+    alt = signal.signal(signal.SIGALRM, ausloesen)
+    signal.setitimer(signal.ITIMER_REAL, 0.5)
+    try:
+        lokal["T"]._process_video_transcoding_impl(oid, **lokal["queued"][-1][1])
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, alt)
+    time.sleep(3)
+    o = _obj(lokal, oid)
+    assert o.transcoding_status == "failed" and "time limit" in o.transcoding_error and not o.hls_url
+    assert not (ordner / "master.m3u8").exists()
+    assert not [p for p in ordner.parent.iterdir() if p.name.startswith((".tmp-", ".alt-"))]
+    laeuft = subprocess.run(["pgrep", "-f", str(ordner.parent)], capture_output=True, text=True).stdout.strip()
+    assert laeuft == "", "ffmpeg still running"
+
+
+def test_refused_attempt_overwrites_nothing_newer(lokal, tmp_path):
+    from storage import transcoding_helper as T
+    oid = _hochladen(lokal, _video(tmp_path / "q.mp4", sekunden=1))
+    T._vermerken(oid, "an older attempt", "transcoding queue not reachable: X")
+    assert _obj(lokal, oid).transcoding_status == "queued"
+
+
+def test_switch_value_must_be_an_or_aus(monkeypatch):
+    import config
+    for wert, soll in (("an", True), ("aus", False), ("", False), ("1", True)):
+        monkeypatch.setenv("STORAGE_KI_TEST", wert)
+        assert config._schalter("STORAGE_KI_TEST", "aus") is soll
+    monkeypatch.setenv("STORAGE_KI_TEST", "on ")
+    with pytest.raises(ValueError):
+        config._schalter("STORAGE_KI_TEST", "aus")

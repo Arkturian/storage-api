@@ -19,13 +19,16 @@ from storage.transcoding_helper import NICHT_EINGERICHTET, TranscodingHelper, en
 
 
 def kandidaten(db, mandant=None, auch_fehlgeschlagen=False):
-    zustaende = [None, NICHT_EINGERICHTET] + (["failed"] if auch_fehlgeschlagen else [])
+    # Without a stream and never queued (or failed), or an attempt the queue
+    # refused, also for a video whose older stream shows old bytes (#7000 M1).
+    ohne_stream = StorageObject.hls_url.is_(None) & (
+        StorageObject.transcoding_status.is_(None)
+        | StorageObject.transcoding_status.in_(["failed"] if auch_fehlgeschlagen else []))
     q = (db.query(StorageObject)
-         .filter(StorageObject.mime_type.like("video/%"), StorageObject.hls_url.is_(None),
+         .filter(StorageObject.mime_type.like("video/%"),
                  StorageObject.tombstoned_at.is_(None), StorageObject.encrypted.is_(False),
                  StorageObject.storage_mode.in_(("copy", "reference")))
-         .filter((StorageObject.transcoding_status.is_(None))
-                 | StorageObject.transcoding_status.in_([z for z in zustaende if z])))
+         .filter(ohne_stream | (StorageObject.transcoding_status == NICHT_EINGERICHTET)))
     if mandant:
         q = q.filter(StorageObject.tenant_id == mandant)
     return q.order_by(StorageObject.id).all()

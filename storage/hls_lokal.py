@@ -153,7 +153,12 @@ def umwandeln(quelle: Path, ziel: Path, max_sekunden: int) -> List[str]:
         if ziel.exists():
             alt = ziel.parent / f".alt-{ziel.name}-{secrets.token_hex(4)}"
             os.rename(ziel, alt)
-        os.rename(arbeit, ziel)
+        try:
+            os.rename(arbeit, ziel)
+        except OSError:
+            if alt is not None:
+                os.rename(alt, ziel)  # the previous stream goes back where it was
+            raise
         if alt is not None:
             shutil.rmtree(alt)
         return [s.name for s in stufen]
