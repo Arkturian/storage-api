@@ -2215,7 +2215,6 @@ async def _consume_upload_ticket(ticket: Dict[str, Any], request: Request, db: S
 _STREAM_HEAD_BYTES = 8192
 _STREAM_DISK_RESERVE = 1024 ** 3  # keep 1 GiB free beyond the upload itself
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
-_MULTIPART_ALLOWANCE = 64 * 1024  # form fields and boundaries around a file (#7056)
 
 
 def _stream_too_large(limit: int) -> HTTPException:
@@ -2223,11 +2222,35 @@ def _stream_too_large(limit: int) -> HTTPException:
         "error": f"file larger than {limit} bytes", "code": "upload_too_large", "max_bytes": limit})
 
 
-def _check_stream_scope(request: Request, db: Session, grant_scope: Optional[str]) -> None:
-    """A profiled key may stream only as project-uploader, and bind only its own scopes."""
+def _personen_ablage_stream(request: Request, db: Session, current_user, grant_scope: Optional[str],
+                            collection_id: Optional[str], ttl_hours: Optional[int]):
+    """#7056/#7057: (limit, grant_scope) for a personen-ablage key, else None.
+
+    The key stores a person's own file for her (X-On-Behalf-Of, enforced for
+    the profile in main.py): no binding, collection or expiry named by the
+    caller; the object is bound to her own cloud-user scope; at most
+    PERSONEN_ABLAGE_MAX_BYTES."""
     from storage import route_profiles
     row = _presented_tenant_key(request, db)
-    if row is None or not row.route_profile:
+    if row is None or row.route_profile != route_profiles.PERSONEN_ABLAGE:
+        return None
+    for name, value in (("grant_scope", grant_scope), ("collection_id", collection_id), ("ttl_hours", ttl_hours)):
+        if value is not None:
+            raise HTTPException(status_code=403, detail={"error": f"{name} is not allowed", "code": "ingest_upload_refused"})
+    for header in ("x-caller-person", "x-caller-tenant"):
+        if request.headers.get(header) is not None:
+            raise HTTPException(status_code=403, detail={"error": f"header not allowed: {header}", "code": "ingest_upload_refused"})
+    if current_user is None or getattr(current_user, "id", None) is None:
+        raise HTTPException(status_code=403, detail={"error": "this key stores only for a person", "code": "on_behalf_required"})
+    return route_profiles.PERSONEN_ABLAGE_MAX_BYTES, f"cloud-user:{int(current_user.id)}"
+
+
+def _check_stream_scope(request: Request, db: Session, grant_scope: Optional[str]) -> None:
+    """A profiled key may stream only as project-uploader (or personen-ablage,
+    checked in _personen_ablage_stream), and bind only its own scopes."""
+    from storage import route_profiles
+    row = _presented_tenant_key(request, db)
+    if row is None or not row.route_profile or row.route_profile == route_profiles.PERSONEN_ABLAGE:
         return
     if row.route_profile != route_profiles.PROJECT_UPLOADER:
         raise HTTPException(status_code=403, detail={"error": "not available for this key", "code": "route_profile_denied"})
@@ -2285,6 +2308,9 @@ async def upload_stream(
     _sammlung_ziel(request, db, collection_id)  # #5611
     limit = settings.STREAM_MAX_FILE_SIZE
     filename = _resolve_upload_filename(filename, None, False)
+    person = _personen_ablage_stream(request, db, current_user, grant_scope, collection_id, ttl_hours)  # #7056
+    if person is not None:
+        limit, grant_scope = min(limit, person[0]), person[1]
     grant_scope = _check_upload_scope(grant_scope)
     _check_stream_scope(request, db, grant_scope)
     expected = (x_content_sha256 or "").strip().lower() or None
@@ -2964,22 +2990,7 @@ async def _check_ingest_upload(request: Request, db: Session) -> None:
     if row is None or row.route_profile not in (route_profiles.INGEST, route_profiles.PROJECT_UPLOADER,
                                                 route_profiles.YOUTUBE_UPLOADER, route_profiles.CLOUD_NODE,
                                                 route_profiles.KI_ABLAGE, route_profiles.PORTAL_DIENST,
-                                                route_profiles.RUNDGANG, route_profiles.PDF_THEMES_SCHREIBER,
-                                                route_profiles.PERSONEN_ABLAGE):
-        return
-    if row.route_profile == route_profiles.PERSONEN_ABLAGE:
-        # #7056: the size limit first, before the body is parsed when the header shows it.
-        limit = route_profiles.PERSONEN_ABLAGE_MAX_BYTES
-        clen = request.headers.get("content-length") or ""
-        if clen.isdigit() and int(clen) > limit + _MULTIPART_ALLOWANCE:
-            raise _stream_too_large(limit)
-        form = await request.form()
-        upload = form.get("file")
-        if upload is not None and not isinstance(upload, str) and (getattr(upload, "size", None) or 0) > limit:
-            raise _stream_too_large(limit)
-        problem = route_profiles.personen_ablage_upload_problem(form, request.headers)
-        if problem:
-            raise HTTPException(status_code=403, detail={"error": problem, "code": "ingest_upload_refused"})
+                                                route_profiles.RUNDGANG, route_profiles.PDF_THEMES_SCHREIBER):
         return
     if row.route_profile == route_profiles.PDF_THEMES_SCHREIBER:
         from storage import sammlungen
@@ -3070,7 +3081,6 @@ async def upload_file(
             "error": "storage_mode must be copy, reference or external", "code": "storage_mode_ungueltig"})
     _sammlung_ziel(request, db, collection_id)  # #5611
     grant_scope = _upload_scopes(request, db, current_user, grant_scope)  # #4969, 6924/I5
-    grant_scope = _personen_ablage_scope(request, db, current_user, grant_scope)  # #7056
     if not encrypted and await _privat_pflicht(db, current_user, grant_scope, owner_email):
         # Projekt 39 N1: a private account's upload is always stored encrypted,
         # whatever the caller asked for. Ways that cannot be encrypted are refused.
@@ -9053,19 +9063,6 @@ def _upload_scopes(request: Request, db: Session, current_user, scope: Optional[
     checked = _check_upload_scope(scope)
     _check_person_scopes(request, db, current_user, checked)
     return _mit_person(db, checked)
-
-
-def _personen_ablage_scope(request: Request, db: Session, current_user, scope: Optional[str]) -> Optional[str]:
-    """#7056/#7057: a personen-ablage key stores for the person behind
-    X-On-Behalf-Of, so the object is bound to her own cloud-user scope and to
-    nothing the caller names (the profile rule already refused grant_scope)."""
-    from storage import route_profiles
-    row = _presented_tenant_key(request, db)
-    if row is None or row.route_profile != route_profiles.PERSONEN_ABLAGE:
-        return scope
-    if current_user is None or getattr(current_user, "id", None) is None:
-        raise HTTPException(status_code=403, detail={"error": "this key stores only for a person", "code": "on_behalf_required"})
-    return f"cloud-user:{int(current_user.id)}"
 
 
 def _mit_person(db: Session, scope: Optional[str]) -> Optional[str]:

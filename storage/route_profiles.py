@@ -138,7 +138,7 @@ ROUTE_PROFILES = {
     # her (content-api for channels, drive-api for Drive). Nothing else.
     PERSONEN_ABLAGE: (
         ("POST", "/storage/principals/ensure"),
-        ("POST", "/storage/upload"),
+        ("PUT", "/storage/upload-stream"),  # streamed, private, no AI; private accounts encrypted while it arrives
     ),
     PORTAL_DIENST: (
         ("POST", "/storage/principals/ensure"),
@@ -200,11 +200,9 @@ _PDF_THEMES_FIELDS = {"file", "original_filename", "context", "collection_id", "
 # rundgang: a private file without expiry, at most one agent may open it.
 _RUNDGANG_FIELDS = _INGEST_FIELDS | {"ai_mode", "analyze"}
 _RUNDGANG_SCOPE_RE = re.compile(r"cloud-session:[^\s,:]{1,80}")
-# personen-ablage: the person's own private file, no AI, no expiry, no binding
-# named by the caller (storage binds the person itself), at most 50 MB.
-_PERSONEN_ABLAGE_FIELDS = {"file", "original_filename", "context", "is_public", "private", "reuse_existing",
-                           "encrypted", "ai_mode", "analyze"}
-PERSONEN_ABLAGE_MAX_BYTES = 50 * 1024 * 1024
+# personen-ablage (#7056/#7057): the person's own file over upload-stream,
+# at most 250 MB (Alex, 16.12.2026: files in Team up to 250 MB).
+PERSONEN_ABLAGE_MAX_BYTES = 250 * 1024 * 1024
 
 
 def route_allowed(profile: str, method: str, path: str) -> bool:
@@ -291,28 +289,6 @@ def ki_ablage_upload_problem(form, headers: Mapping[str, str]) -> Optional[str]:
         return "encrypted must be true"
     if form.get("ai_mode", "none") != "none":
         return "ai_mode must be none"
-    return None
-
-
-def personen_ablage_upload_problem(form, headers: Mapping[str, str]) -> Optional[str]:
-    """Why this personen-ablage upload is refused, or None. Runs before anything is stored.
-
-    Always for a person (X-On-Behalf-Of): private, without AI, without expiry.
-    No grant_scope: the storage-api binds the person's own cloud-user scope."""
-    if not (headers.get("x-on-behalf-of") or "").strip():
-        return "X-On-Behalf-Of is required: this key stores only for a person"
-    problem = _private_upload_problem(
-        form, headers, lambda scope: False, "grant_scope is not allowed",
-        fields=_PERSONEN_ABLAGE_FIELDS, reuse_values=("false", None),
-        refused_headers=("x-compute-focal", "x-caller-person", "x-caller-tenant"))
-    if problem:
-        return problem
-    if form.get("encrypted", "false") not in ("true", "false"):
-        return "encrypted must be true or false"
-    if form.get("ai_mode", "none") != "none":
-        return "ai_mode must be none"
-    if form.get("analyze", "false") not in ("false", "False", "0"):
-        return "analyze is not allowed"
     return None
 
 

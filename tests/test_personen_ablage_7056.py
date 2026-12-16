@@ -3,10 +3,11 @@
 
 Real REST path through main.app (route profiles, X-On-Behalf-Of). Only the
 auth-api question about private accounts is a fake; encryption uses the test
-backend. Checked: only principals/ensure and upload, always for a person,
-private, no AI, no expiry, no binding named by the caller, the person's own
-cloud-user scope bound by storage, private accounts encrypted, 50 MB limit,
-and the publish step from_person afterwards.
+backend. Checked: only principals/ensure and PUT upload-stream, always for a
+person, private, no AI, no expiry, no binding named by the caller, the
+person's own cloud-user scope bound by storage, private accounts encrypted
+while the bytes arrive, 250 MB limit (Alex 16.12.), X-Content-SHA256, and the
+publish step from_person afterwards.
 """
 import base64
 import json
@@ -116,9 +117,9 @@ def _obo(person=OPEN):
     return {"X-API-KEY": KEY, "X-On-Behalf-Of": person}
 
 
-def _up(env, headers, body=PAYLOAD, **data):
-    return env.c.post("/storage/upload", headers=headers, data={"private": "true", **data},
-                      files={"file": ("kanal.txt", body, "text/plain")})
+def _up(env, headers, body=PAYLOAD, **params):
+    return env.c.put("/storage/upload-stream", headers={**headers, "Content-Length": str(len(body))},
+                     params={"filename": "kanal.txt", **params}, content=body)
 
 
 def _code(r):
@@ -167,6 +168,14 @@ def test_private_account_is_encrypted_without_asking(env):
     assert r.status_code == 200, r.text
     assert r.json().get("encrypted") is True
     assert not any(p.is_file() and PAYLOAD[:30] in p.read_bytes() for p in env.root.rglob("*"))
+    s = env.S()
+    try:
+        obj = s.get(StorageObject, r.json()["id"])
+        assert obj.encrypted and obj.owner_user_id == _uid(env, PRIVAT)
+        assert {g.scope for g in s.query(MediaGrant).filter(MediaGrant.object_id == obj.id)} == \
+            {f"cloud-user:{_uid(env, PRIVAT)}"}
+    finally:
+        s.close()
 
 
 def test_publish_step_from_person_works_afterwards(env):
@@ -176,25 +185,43 @@ def test_publish_step_from_person_works_afterwards(env):
     assert r.status_code == 200 and r.json()["shared"] == ["chat:k-1"], r.text
 
 
-@pytest.mark.parametrize("data", [
-    {"is_public": "true"},
-    {"private": "false"},
-    {"ai_mode": "safety"},
-    {"analyze": "true"},
-    {"ttl_hours": "24"},
-    {"grant_scope": "cloud-session:Fremd"},
-    {"grant_scope": "cloud-user:1"},
-    {"collection_id": "x"},
-    {"link_id": "x"},
-    {"reuse_existing": "true"},
-    {"visibility_level": "intern"},
-    {"owner_email": PRIVAT},
-    {"storage_mode": "reference"},
+@pytest.mark.parametrize("params,headers", [
+    ({"grant_scope": "cloud-session:Fremd"}, {}),
+    ({"grant_scope": "cloud-user:1"}, {}),
+    ({"collection_id": "x"}, {}),
+    ({"ttl_hours": "24"}, {}),
+    ({}, {"X-Caller-Person": "cloud-user:1"}),
+    ({}, {"X-Caller-Tenant": "fremd"}),
 ])
-def test_refused_fields_store_nothing(env, data):
-    r = _up(env, _obo(), **data)
-    assert r.status_code == 403 and _code(r) == "ingest_upload_refused", (data, r.status_code, r.text)
+def test_refused_parameters_store_nothing(env, params, headers):
+    r = _up(env, {**_obo(), **headers}, **params)
+    assert r.status_code == 403 and _code(r) == "ingest_upload_refused", (params, r.status_code, r.text)
     assert _count(env) == 0
+
+
+def test_multipart_upload_is_not_this_profiles_way(env):
+    r = env.c.post("/storage/upload", headers=_obo(), data={"private": "true"},
+                   files={"file": ("kanal.txt", PAYLOAD, "text/plain")})
+    assert r.status_code == 403 and _code(r) == "route_profile_denied"
+    assert _count(env) == 0
+
+
+def test_checksum_is_checked(env):
+    import hashlib
+    good = hashlib.sha256(PAYLOAD).hexdigest()
+    assert _up(env, {**_obo(), "X-Content-SHA256": good}).status_code == 200
+    r = _up(env, {**_obo(), "X-Content-SHA256": "0" * 64})
+    assert r.status_code == 422 and _code(r) == "checksum_mismatch"
+    assert _count(env) == 1
+
+
+def test_context_is_kept(env):
+    oid = _up(env, _obo(), context="drive").json()["id"]
+    s = env.S()
+    try:
+        assert s.get(StorageObject, oid).context == "drive"
+    finally:
+        s.close()
 
 
 def test_without_person_nothing_happens(env):
@@ -205,18 +232,21 @@ def test_without_person_nothing_happens(env):
     assert _count(env) == 0
 
 
-def test_too_large_is_refused_before_storing(env):
+def test_limit_is_250_mb():
     from storage import route_profiles
-    big = b"x" * (route_profiles.PERSONEN_ABLAGE_MAX_BYTES + 1)
-    r = _up(env, _obo(), body=big)
-    assert r.status_code == 413 and _code(r) == "upload_too_large", r.text[:200]
+    assert route_profiles.PERSONEN_ABLAGE_MAX_BYTES == 262_144_000
+
+
+def test_too_large_is_refused_before_storing(env, monkeypatch):
+    from storage import route_profiles
+    monkeypatch.setattr(route_profiles, "PERSONEN_ABLAGE_MAX_BYTES", 1000)
+    r = _up(env, _obo(), body=b"x" * 1001)                       # Content-Length says so: before reading
+    assert r.status_code == 413 and _code(r) == "upload_too_large" and r.json()["detail"]["max_bytes"] == 1000
+    r = env.c.put("/storage/upload-stream", headers=_obo(), params={"filename": "k.txt"},
+                  content=iter([b"x" * 600, b"x" * 600]))           # no Content-Length: while it arrives
+    assert r.status_code == 413 and _code(r) == "upload_too_large"
     assert _count(env) == 0
-
-
-def test_exactly_the_limit_is_accepted(env):
-    from storage import route_profiles
-    r = _up(env, _obo(), body=b"y" * route_profiles.PERSONEN_ABLAGE_MAX_BYTES)
-    assert r.status_code == 200, r.text[:200]
+    assert _up(env, _obo(), body=b"y" * 1000).status_code == 200
 
 
 def test_ensure_creates_only_the_acting_person(env):
@@ -239,7 +269,7 @@ def test_ensure_creates_only_the_acting_person(env):
     ("POST", "/storage/sign"),
     ("POST", "/storage/grants/share"),
     ("POST", "/storage/upload-ticket"),
-    ("PUT", "/storage/upload-stream"),
+    ("POST", "/storage/upload"),
     ("PUT", "/storage/files/1"),
 ])
 def test_nothing_else_is_reachable(env, method, path):
