@@ -12,7 +12,9 @@ Rules:
   * Only profiles whose rights are fully described by profile, scopes and
     publish kinds are supported (``SUPPORTED``). Keys that need other flags
     (may_*) stay an operator task. is_service is set only where the profile
-    itself confines it to storing for a person (ki-ablage, 6701/I21).
+    itself confines it: storing for a person (ki-ablage, 6701/I21), the
+    portal (portal-dienst, #4821), binding post media for a person
+    (post-signer, #7025).
   * A scope is one exact name, or ``<kind>:*`` for a kind the profile owns
     (storage/scope_rules.py). Every other wildcard is refused.
   * A profile key never becomes ``tenants.default_api_key``; that would make
@@ -79,6 +81,15 @@ SUPPORTED = {
     route_profiles.PDF_THEMES_LESER: ProfileRule(scope_required=False, scopes_allowed=False),
     # Projekt 67 / I7: cloud-api's onboarding registers a customer's Drive view as root.
     route_profiles.REFERENZ_WURZELN: ProfileRule(scope_required=False, scopes_allowed=False),
+    # #7025: content-api of an instance signs, binds and publishes post media
+    # only (content-post:*). is_service: binding and unbinding act for the
+    # person (X-On-Behalf-Of on /storage/objects/{id}/grants), confined to the
+    # five routes of the profile.
+    route_profiles.POST_SIGNER: ProfileRule(scope_required=True, scopes_allowed=True,
+                                            wildcard_kinds=frozenset({"content-post"}),
+                                            publish_kinds=frozenset({"content-post"}),
+                                            fixed_scopes=("content-post:*",), fixed_publish=("content-post",),
+                                            is_service=True),
     route_profiles.CHAT_SIGNER: ProfileRule(scope_required=True, scopes_allowed=True,
                                             wildcard_kinds=frozenset({"chat"}),
                                             publish_kinds=frozenset({"chat"}),
