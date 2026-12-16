@@ -40,9 +40,11 @@ def lokal(env):  # noqa: F811
     from config import settings
     from storage import transcoding_helper as T
     env["mp"].setattr(settings, "TRANSCODING_MODE", "lokal")
-    env["mp"].setattr(settings, "TRANSCODING_MAX_SEKUNDEN", 3600)
+    env["mp"].setattr(settings, "TRANSCODING_MAX_SEKUNDEN", 3600, raising=False)
     # the fixture forces "enabled"; here the real decision counts
-    env["mp"].setattr(T.TranscodingHelper, "is_enabled", staticmethod(lambda: T.TranscodingHelper.grund_aus() is None))
+    # (the commit before #7000 has no grund_aus: there the cases fail on behaviour, not here)
+    grund = getattr(T.TranscodingHelper, "grund_aus", lambda: "no reason known before #7000")
+    env["mp"].setattr(T.TranscodingHelper, "is_enabled", staticmethod(lambda: grund() is None))
     return env
 
 
@@ -99,7 +101,7 @@ def test_too_long_fails_with_a_reason_and_keeps_the_old_stream(lokal, tmp_path):
     assert _laufen(lokal, oid)["success"] is True
     from storage.transcoding_helper import hls_output_dir
     vorher = (hls_output_dir(_obj(lokal, oid)) / "master.m3u8").read_text()
-    lokal["mp"].setattr(settings, "TRANSCODING_MAX_SEKUNDEN", 1)
+    lokal["mp"].setattr(settings, "TRANSCODING_MAX_SEKUNDEN", 1, raising=False)
     assert _laufen(lokal, oid)["success"] is False
     o = _obj(lokal, oid)
     assert o.transcoding_status == "failed" and "at most 1 s" in o.transcoding_error
