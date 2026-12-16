@@ -22,6 +22,23 @@ from storage import drive_kennung, sicht_beleg
 ZWECK = "webseiten-medien"
 
 
+def zugelassen(obj) -> bool:
+    """True if `obj` is such a registered reference and still comes from its area.
+
+    Asked when an agent of a private account wants to show it in a post (#6956).
+    Nothing on the object says this: a private agent also has plain files from
+    before the account became private. So the view is proven again, for the
+    tenant and the space recorded when the object was registered."""
+    metadaten = obj.metadata_json if isinstance(obj.metadata_json, dict) else {}
+    if (obj.storage_mode != "reference" or not obj.reference_path or obj.encrypted or obj.is_public
+            or not metadaten.get("private_media") or not (obj.mime_type or "").startswith("video/")):
+        return False
+    sicht = drive_kennung.sicht_von(Path(obj.reference_path))
+    zuordnung = sicht_beleg.zuordnung_belegt(sicht, [obj.origin_tenant]) if sicht is not None else None
+    return (zuordnung is not None and zuordnung.get("zweck") == ZWECK
+            and sicht_beleg.space_von(zuordnung) == obj.opencloud_space_id)
+
+
 def video_erlaubt(reference_path: Optional[str], mandant: Optional[str]) -> bool:
     """True for a video inside the "Webseiten-Medien" view of `mandant` (the
     caller's verified tenant). The reference roots are checked separately."""

@@ -9179,11 +9179,15 @@ def _shared_by(via: Optional[str]) -> Optional[str]:
 class GrantShareRequest(BaseModel):
     tenant: str
     object_id: int
-    # One of the two. from_person (publish step only, 6689/I2): the person's
+    # One of the three. from_person (publish step only, 6689/I2): the person's
     # canonical e-mail as the caller verified it; storage-api turns it into
     # that person's scope cloud-user:<storage user id>.
     from_scope: Optional[str] = None
     from_person: Optional[str] = None
+    # Instead of from_scope for an agent of a private account (#6956): its scope,
+    # for a post only, and only a video from "Webseiten-Medien". A field of its
+    # own, so a storage-api that does not know it finds no source and refuses.
+    from_private_agent: Optional[str] = None
     to_scopes: List[str]
     # False: the recipients may read but not pass the object on (cloud-api
     # sets this for recipients outside the sender's tenant, Post 5721).
@@ -9255,6 +9259,9 @@ def share_media_grants(
     checked the source's identity and its right on the target. It is always
     read-only. A key narrowed by sign_scopes may use the publish step only,
     and only into its own scopes.
+
+    An agent of a private account comes as `from_private_agent` (#6956): who it
+    is, the caller knows; what the object is, only storage-api.
     """
     from storage import scope_rules
 
@@ -9264,8 +9271,8 @@ def share_media_grants(
     tenants = {t.strip() for t in ((row.sign_tenants if row else None) or "").split(",") if t.strip()}
     if not row or payload.tenant not in tenants:
         raise HTTPException(status_code=403, detail={"error": "this key may not manage grants for this tenant", "code": "sign_not_allowed"})
-    if (payload.from_scope is None) == (payload.from_person is None):
-        raise HTTPException(status_code=422, detail={"error": "give exactly one of from_scope and from_person", "code": "invalid_source"})
+    if sum(s is not None for s in (payload.from_scope, payload.from_person, payload.from_private_agent)) != 1:
+        raise HTTPException(status_code=422, detail={"error": "give exactly one of from_scope, from_person and from_private_agent", "code": "invalid_source"})
     dsts = list(dict.fromkeys(_validate_scope(d) for d in payload.to_scopes))
     if not (1 <= len(dsts) <= _SHARE_MAX_TARGETS):
         raise HTTPException(status_code=422, detail={"error": f"1..{_SHARE_MAX_TARGETS} to_scopes", "code": "invalid_targets"})
@@ -9273,6 +9280,10 @@ def share_media_grants(
         src = _person_scope(db, payload.from_person)
         if not scope_rules.is_publish(row, src, dsts):
             raise HTTPException(status_code=422, detail={"error": "from_person is only for the publish step", "code": "invalid_source"})
+    elif payload.from_private_agent is not None:
+        src = _validate_scope(payload.from_private_agent)
+        if not scope_rules.is_publish(row, src, dsts) or scope_rules.scope_kind(dsts[0]) != "content-post":
+            raise HTTPException(status_code=422, detail={"error": "from_private_agent is only for publishing to one content-post", "code": "invalid_source"})
     else:
         src = _validate_scope(payload.from_scope)
     publish = scope_rules.is_publish(row, src, dsts)
@@ -9293,6 +9304,8 @@ def share_media_grants(
     if obj is None or getattr(obj, "tombstoned_at", None) is not None or obj.tenant_id != payload.tenant:
         raise HTTPException(status_code=404, detail={"error": "object not found", "code": "not_found"})
     reshare = payload.reshare
+    if payload.from_private_agent is not None and not _webseiten_medien.zugelassen(obj):
+        raise HTTPException(status_code=403, detail={"error": "an agent of a private account shows only a video from its area Webseiten-Medien in a post", "code": "privat_konto"})
     if publish:
         _check_publish(db, obj, src, dsts[0])
         reshare = False  # a post or a channel never passes the file on
