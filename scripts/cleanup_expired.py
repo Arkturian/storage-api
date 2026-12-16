@@ -96,7 +96,11 @@ def _full_delete(db, obj: StorageObject):
 
     # 4. Delete physical files (original + thumbnails + webview + HLS)
     if obj.storage_mode not in ("external", "reference"):
-        generic_storage.delete(obj.object_key, obj.tenant_id or "arkturian")
+        # #7063 review H2: the row goes only when its bytes did. A failed
+        # unlink (e.g. ciphertext the cleanup user may not remove) keeps the
+        # row, so the next run retries instead of leaving an orphaned file.
+        if not generic_storage.delete(obj.object_key, obj.tenant_id or "arkturian"):
+            raise RuntimeError("file deletion failed; row kept for the next run")
 
     # 5. Delete DB row
     db.delete(obj)

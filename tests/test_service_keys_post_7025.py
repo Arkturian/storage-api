@@ -91,3 +91,62 @@ def test_created_post_signer_works_on_the_real_routes(env, tmp_path):  # noqa: F
     assert c.post("/storage/grants/drop", headers=h, json={"tenant": "david", "scope": "content-post:8"}).status_code == 403
     assert c.delete(f"/storage/objects/{oid}", headers=h).status_code == 403
     assert c.post(f"/storage/objects/{oid}/share-link", headers=h, json={}).status_code == 403
+
+
+def _grants(oid):
+    import database
+    s = database.SessionLocal()
+    try:
+        return {g.scope for g in s.query(MediaGrant).filter(MediaGrant.object_id == oid)}
+    finally:
+        s.close()
+
+
+def _post_signer(env, tmp_path):  # noqa: F811
+    import database
+    s = database.SessionLocal()
+    s.add(Tenant(id="david", display_name="david"))
+    s.commit()
+    s.close()
+    envfile = tmp_path / "content.env"
+    code, (res,), _ = create(database.SessionLocal, envfile, tenant="david", profile="post-signer", scope=None)
+    assert code == 0, res
+    return {"X-API-KEY": EnvFile(envfile).get(VAR)}
+
+
+@pytest.mark.parametrize("scope", ["chat:k-1", "cloud-session:Fremd", "cloud-user:99", "aufgabe:5", "project-api:canvas"])
+def test_post_signer_binds_and_unbinds_nothing_outside_content_post(env, tmp_path, scope):  # noqa: F811
+    c, oid, _ = env
+    h = _post_signer(env, tmp_path)
+    before = _grants(oid)
+    r = c.post(f"/storage/objects/{oid}/grants", headers={**h, "X-On-Behalf-Of": OWNER}, json={"scope": scope})
+    assert r.status_code == 403 and r.json()["detail"]["code"] == "scope_not_allowed", r.text
+    assert _grants(oid) == before
+    # an existing binding outside content-post stays: AGENT was bound at upload
+    r = c.delete(f"/storage/objects/{oid}/grants", headers={**h, "X-On-Behalf-Of": OWNER}, params={"scope": AGENT})
+    assert r.status_code == 403 and r.json()["detail"]["code"] == "scope_not_allowed", r.text
+    assert AGENT in _grants(oid) and _grants(oid) == before
+
+
+def test_post_signer_binds_and_unbinds_nothing_of_another_tenant(env, tmp_path):  # noqa: F811
+    import database
+    from models import StorageObject, User
+    c, _, _ = env
+    h = _post_signer(env, tmp_path)
+    s = database.SessionLocal()
+    owner = s.query(User).filter(User.email == OWNER).one()
+    fremd = StorageObject(object_key="f.bin", tenant_id="fremd", is_public=False, owner_user_id=owner.id,
+                          mime_type="application/octet-stream",
+                          metadata_json={"tenant_id": "fremd", "private_media": True})
+    s.add(fremd)
+    s.commit()
+    s.add(MediaGrant(object_id=fremd.id, scope="content-post:7", granted_by_user_id=owner.id, granted_via="upload"))
+    s.commit()
+    fid = fremd.id
+    s.close()
+    r = c.post(f"/storage/objects/{fid}/grants", headers={**h, "X-On-Behalf-Of": OWNER}, json={"scope": "content-post:8"})
+    assert r.status_code == 403 and r.json()["detail"]["code"] == "tenant_not_allowed", r.text
+    r = c.delete(f"/storage/objects/{fid}/grants", headers={**h, "X-On-Behalf-Of": OWNER},
+                 params={"scope": "content-post:7"})
+    assert r.status_code == 403 and r.json()["detail"]["code"] == "tenant_not_allowed", r.text
+    assert _grants(fid) == {"content-post:7"}

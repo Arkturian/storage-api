@@ -8591,6 +8591,23 @@ def _check_project_grant_scope(request: Request, db: Session, scope: str) -> Non
         raise HTTPException(status_code=403, detail={"error": "scope not allowed for this key", "code": "scope_not_allowed"})
 
 
+def _check_post_signer_grant(request: Request, db: Session, obj, scope: str) -> None:
+    """#7025 (review 34357 M1): a post-signer key binds and unbinds directly
+    (POST/DELETE /storage/objects/{id}/grants) inside the same limits it signs
+    and publishes in: a scope its sign_scopes cover (content-post:*) and an
+    object of a tenant in its sign_tenants. Checked before anything changes."""
+    from storage import route_profiles, scope_rules
+    row = _presented_tenant_key(request, db)
+    if row is None or getattr(row, "route_profile", None) != route_profiles.POST_SIGNER:
+        return
+    own = _key_sign_scopes(row)  # None = not narrowed, exactly as /storage/sign reads it
+    if own is not None and not scope_rules.sign_scope_matches(scope, own):
+        raise HTTPException(status_code=403, detail={"error": "scope not allowed for this key", "code": "scope_not_allowed"})
+    tenants = {t.strip() for t in (row.sign_tenants or "").split(",") if t.strip()}
+    if getattr(obj, "tenant_id", None) not in tenants:
+        raise HTTPException(status_code=403, detail={"error": "object outside this key's tenant", "code": "tenant_not_allowed"})
+
+
 def _grant_object(object_id: int, db: Session):
     obj = db.query(StorageObject).filter(StorageObject.id == object_id).first()
     if not obj or getattr(obj, "tombstoned_at", None) is not None:
@@ -8618,6 +8635,7 @@ def create_media_grant(
     from models import MediaGrant
     scope = _validate_scope(payload.scope)
     obj = _grant_object(object_id, db)
+    _check_post_signer_grant(request, db, obj, scope)  # #7025, before the owner check answers anything
     via = _require_grant_authority(obj, current_user, request, db)
     _check_project_grant_scope(request, db, scope)
     _refuse_reserved_scope(_presented_tenant_key(request, db), scope)
@@ -8746,6 +8764,7 @@ def delete_media_grant(
     from models import MediaGrant
     scope = _validate_scope(scope)
     obj = _grant_object(object_id, db)
+    _check_post_signer_grant(request, db, obj, scope)  # #7025, before the owner check answers anything
     via = _require_grant_authority(obj, current_user, request, db)
     _check_project_grant_scope(request, db, scope)
     _refuse_reserved_scope(_presented_tenant_key(request, db), scope)
