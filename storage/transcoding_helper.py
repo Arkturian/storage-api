@@ -60,6 +60,24 @@ def has_or_gets_stream(storage_obj) -> bool:
 TRANSCODING_TASK = "tasks.transcoding.process_video_transcoding"   # as registered in tasks/transcoding.py
 
 
+NICHT_EINGERICHTET = "nicht_eingerichtet"
+
+
+def _vermerken(storage_object_id: int, grund: str) -> None:
+    """#7000: say on the object why no stream comes, instead of nothing."""
+    from database import SessionLocal
+    from models import StorageObject
+    db_session = SessionLocal()
+    try:
+        obj = db_session.get(StorageObject, storage_object_id)
+        if obj is not None and not obj.hls_url:
+            obj.transcoding_status = NICHT_EINGERICHTET
+            obj.transcoding_error = grund
+            db_session.commit()
+    finally:
+        db_session.close()
+
+
 def enqueue_transcoding(storage_object_id: int, source_path: Optional[Path] = None) -> bool:
     """Mark the object queued and hand it to the transcoding queue. False if
     transcoding is off. `source_path` is the CHECKED file of a reference
@@ -69,20 +87,23 @@ def enqueue_transcoding(storage_object_id: int, source_path: Optional[Path] = No
     The task is sent by name. Importing the `tasks` package here would load
     the AI tasks and open the vector database, which a sync run outside the
     service has no business with and may not write (#6443, 13.12.2026). If the
-    queue refuses the task, the object gets its previous status back and the
-    error goes to the caller: "queued" always means it is in the queue."""
+    queue refuses the task, the object says so (nicht_eingerichtet, #7000) and
+    the error goes to the caller: "queued" always means it is in the queue.
+    Without transcoding on this instance the object says that, too."""
     from datetime import datetime, timezone
     from database import SessionLocal
     from models import StorageObject
 
-    if not TranscodingHelper.is_enabled():
-        return False
     db_session = SessionLocal()
     try:
         obj = db_session.get(StorageObject, storage_object_id)
-        if obj is None or not TranscodingHelper.should_transcode(obj.mime_type):
+        if obj is None or not (obj.mime_type or "").lower().startswith("video/"):
             return False
-        previous = obj.transcoding_status
+        if not TranscodingHelper.is_enabled():
+            obj.transcoding_status = NICHT_EINGERICHTET
+            obj.transcoding_error = TranscodingHelper.grund_aus() or "transcoding is not set up on this instance"
+            db_session.commit()
+            return False
         obj.transcoding_status = "queued"
         md = dict(obj.metadata_json or {})
         md["transcoding_queued_at"] = datetime.now(timezone.utc).isoformat()
@@ -94,28 +115,69 @@ def enqueue_transcoding(storage_object_id: int, source_path: Optional[Path] = No
     try:
         from celery_app import app
         app.send_task(TRANSCODING_TASK, args=(storage_object_id,), kwargs=kwargs)
-    except Exception:
-        db_session = SessionLocal()
-        try:
-            obj = db_session.get(StorageObject, storage_object_id)
-            if obj is not None and obj.transcoding_status == "queued":
-                obj.transcoding_status = previous
-                db_session.commit()
-        finally:
-            db_session.close()
+    except Exception as exc:
+        # #7000: the upload stays; the object says why it has no stream. Sync
+        # runs queue objects in this state again, as before with no status.
+        _vermerken(storage_object_id, f"transcoding queue not reachable: {type(exc).__name__}")
         raise
     return True
+
+
+def _lokal_umwandeln(source_path: Path, output_dir: Path, storage_object_id: int) -> bool:
+    """The "lokal" mode (#7000): HLS from ffmpeg in this worker, result on the object."""
+    from database import SessionLocal
+    from models import StorageObject
+    from storage import hls_lokal
+    fehler = None
+    try:
+        stufen = hls_lokal.umwandeln(source_path, output_dir, settings.TRANSCODING_MAX_SEKUNDEN)
+    except hls_lokal.HlsFehler as exc:
+        fehler = str(exc)
+    db_session = SessionLocal()
+    try:
+        obj = db_session.get(StorageObject, storage_object_id)
+        if obj is None:
+            logging.error(f"Storage object {storage_object_id} not found after transcoding")
+            return False
+        if fehler:
+            logging.error(f"❌ HLS for storage object {storage_object_id} failed: {fehler}")
+            obj.transcoding_status, obj.transcoding_error = "failed", fehler
+        else:
+            logging.info(f"✅ HLS for storage object {storage_object_id}: {', '.join(stufen)}")
+            obj.transcoding_status, obj.transcoding_progress, obj.transcoding_error = "completed", 100, None
+            obj.hls_url = hls_url_for(obj)
+        db_session.commit()
+        return fehler is None
+    finally:
+        db_session.close()
 
 
 class TranscodingHelper:
     """Helper class for video transcoding integration"""
 
     @staticmethod
+    def ist_lokal() -> bool:
+        """#7000: HLS with ffmpeg in the worker itself (storage/hls_lokal.py)."""
+        return (settings.TRANSCODING_MODE or "").strip().lower() == "lokal"
+
+    @staticmethod
+    def grund_aus() -> Optional[str]:
+        """Why no video is transcoded on this instance, or None when it is."""
+        mode = (settings.TRANSCODING_MODE or "").strip().lower()
+        if mode in ("", "disabled"):
+            return "transcoding is switched off on this instance (TRANSCODING_MODE)"
+        if mode == "lokal":
+            from storage import hls_lokal
+            fehlt = hls_lokal.werkzeuge_fehlen()
+            return f"transcoding is not set up on this instance: {fehlt}" if fehlt else None
+        if not TRANSCODING_AVAILABLE:
+            return "transcoding is not set up on this instance (no transcoder package)"
+        return None
+
+    @staticmethod
     def is_enabled() -> bool:
         """Check if transcoding is enabled"""
-        if not TRANSCODING_AVAILABLE:
-            return False
-        return settings.TRANSCODING_MODE.lower() != "disabled"
+        return TranscodingHelper.grund_aus() is None
 
     @staticmethod
     def should_transcode(mime_type: Optional[str]) -> bool:
@@ -145,6 +207,8 @@ class TranscodingHelper:
         Returns:
             bool: True if transcoding was started/succeeded
         """
+        if TranscodingHelper.ist_lokal():
+            return await asyncio.to_thread(_lokal_umwandeln, source_path, output_dir, storage_object_id)
         if not TRANSCODING_AVAILABLE:
             logging.error("Transcoding requested but package not available")
             return False

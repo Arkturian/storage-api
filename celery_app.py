@@ -20,11 +20,10 @@ app = Celery(
     'storage_api',
     broker=CELERY_BROKER_URL,
     backend=CELERY_RESULT_BACKEND,
-    include=[
-        'tasks.ai_analysis',
-        'tasks.transcoding',
-        # Future: 'tasks.notifications',
-    ]
+    # #7000: a worker that only transcodes sets CELERY_TASK_MODULES=tasks.transcoding
+    # and loads none of the AI tasks (chromadb and friends).
+    include=[m.strip() for m in os.getenv('CELERY_TASK_MODULES', 'tasks.ai_analysis,tasks.transcoding').split(',')
+             if m.strip()]
 )
 
 # Celery Configuration

@@ -272,7 +272,8 @@ def test_queue_down_stops_no_other_file_and_is_made_up_for(web, monkeypatch):
     out = _lauf(web)
     film, text = _alle(web)
     assert any("broker down" in f for f in out["bereiche"][0]["fehler"])
-    assert film.transcoding_status is None, "queued only if it is in the queue"
+    # queued only if it is in the queue; #7000: the object says why it is not
+    assert film.transcoding_status == "nicht_eingerichtet" and "queue not reachable" in film.transcoding_error
     assert text.is_public and _anonym(web, text.id).status_code == 200
     monkeypatch.setattr(type(app), "send_task", staticmethod(echt), raising=False)
     out = _lauf(web)

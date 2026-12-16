@@ -533,7 +533,7 @@ async def abgleichen(db, quelle: Quelle, *, client: Optional[Client] = None,
             frisch = (obj is not None and obj.reference_state == STATE_OK
                       and obj.upstream_version == e["version"] and objekt_datei(obj).is_file())
             if frisch:
-                if obj.transcoding_status is None:
+                if obj.transcoding_status in (None, "nicht_eingerichtet"):
                     # never queued, e.g. because the queue was down in an earlier run
                     try:
                         _transkodieren(obj)

@@ -2055,13 +2055,13 @@ async def enqueue_ai_safety_and_transcoding(storage_obj, db=None, skip_ai_safety
                     # Check if transcoding is enabled and should be done
                     if not transcode:
                         logger.info(f"no stream requested for storage object {storage_obj.id}")
-                    elif is_enabled and should_transcode:
-                        logger.error(f"✅ Transcoding enabled, queueing Celery task for storage object {storage_obj.id}")
-                        from storage.transcoding_helper import enqueue_transcoding
-                        enqueue_transcoding(storage_obj.id, reference_source)
-                        print(f"✅ Transcoding task queued for storage object {storage_obj.id}")
                     else:
-                        print(f"ℹ️  Transcoding disabled or not needed for this file type")
+                        # #7000: also when transcoding is off here: the object then says why.
+                        from storage.transcoding_helper import enqueue_transcoding
+                        if enqueue_transcoding(storage_obj.id, reference_source):
+                            print(f"✅ Transcoding task queued for storage object {storage_obj.id}")
+                        else:
+                            print(f"ℹ️  No transcoding on this instance for storage object {storage_obj.id}")
 
                 except Exception as transcoding_error:
                     print(f"⚠️  Transcoding failed to start: {transcoding_error}")

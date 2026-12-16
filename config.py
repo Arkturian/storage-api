@@ -102,7 +102,9 @@ class Settings:
     AI_ANALYSIS_QUEUE_PATH: str = _AI_ANALYSIS_QUEUE_PATH_ENV
 
     # Transcoding Settings
-    TRANSCODING_MODE: str = os.getenv("TRANSCODING_MODE", "local")  # local, remote, disabled
+    TRANSCODING_MODE: str = os.getenv("TRANSCODING_MODE", "local")  # local, remote, lokal (#7000), disabled
+    # #7000: longest video the "lokal" mode converts, in seconds.
+    TRANSCODING_MAX_SEKUNDEN: int = int(os.getenv("TRANSCODING_MAX_SEKUNDEN", "3600"))
     TRANSCODING_API_URL: Optional[str] = os.getenv("TRANSCODING_API_URL")
     TRANSCODING_API_KEY: Optional[str] = os.getenv("TRANSCODING_API_KEY")
     TRANSCODING_CALLBACK_URL: Optional[str] = os.getenv("TRANSCODING_CALLBACK_URL")  # Callback URL for transcoding status updates

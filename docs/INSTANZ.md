@@ -712,6 +712,27 @@ Die PDF-Themes einer Instanz liegen in der Collection `pdf-themes` (#5605, Entsc
 - **Rückweg:** Schalter entfernen und storage-api neu starten, oder voriger Commit.
 - **Grenze:** Eine abgelaufene öffentliche Datei bekommt eine signierte URL, die die storage-api trotzdem mit 403 ablehnt (wie zuvor die nackte).
 
+## Videos als Stream ohne transcoding-api (#7000)
+
+**Zweck:** Am Kern baut der Dienst `transcoding-api` (:8082, `TRANSCODING_MODE=remote`) die HLS-Streams. Auf Kundeninstanzen gibt es ihn nicht, und der Modus `local` des Pakets `arkturian-transcoding` schreibt nur MP4-Dateien, kein `master.m3u8`. Bis 16.12.2026 bekam dort deshalb kein Video einen Stream, und das Objekt sagte nichts.
+
+**Modus `lokal`:** `storage/hls_lokal.py` baut den Stream mit ffmpeg im Celery-Arbeiter selbst: libx264 und AAC, 6-s-Segmente, Stufen 1080p, 720p und 480p, soweit die Quelle sie füllt (sonst eine Stufe in Quellgröße). Farbangaben der Quelle werden übernommen. Geschrieben wird in einen Temp-Ordner neben dem Ziel; der fertige Satz ersetzt den alten Ordner mit einem Umbenennen. Scheitert der Lauf, bleibt der alte Stream.
+
+**Konfiguration** (dienstlokal, `.env` der Instanz):
+- `TRANSCODING_MODE=lokal`. Vorgabe ist `local`; ohne Paket heißt das „nicht eingerichtet“.
+- `TRANSCODING_MAX_SEKUNDEN`, Vorgabe 3600. Längere Videos enden mit `failed` und Grund.
+- `CELERY_BROKER_URL` und `CELERY_RESULT_BACKEND` mit einer eigenen Redis-Nummer für die Instanz. Die storage-api reiht ein, der Arbeiter nimmt an.
+
+**Arbeiter:** `celery -A celery_app worker -n transcoding@%h --queues=transcoding --concurrency=1 --prefetch-multiplier=1 --max-tasks-per-child=20` mit `CELERY_TASK_MODULES=tasks.transcoding`, dann lädt er die KI-Aufgaben nicht. Benutzer wie die storage-api; er schreibt in `STORAGE_UPLOAD_DIR` und in die Datenbank und liest die Drive-Sichten. Grenzen (`Nice`, `CPUQuota`, `MemoryMax`) setzt die Unit. Einrichten übernimmt der Kundenlauf.
+
+**Sichtbarer Grund:** Gibt es keine Umwandlung (Modus aus, ffmpeg fehlt, Paket fehlt) oder ist die Warteschlange nicht erreichbar, bekommt das Video `transcoding_status=nicht_eingerichtet` und den Grund in `transcoding_error`. Das Hochladen scheitert daran nicht. Webseiten-Abgleich und Upstream reihen solche Objekte beim nächsten Lauf wieder ein.
+
+**Bestand:** `python scripts/hls_nachholen.py [--mandant …] [--auch-fehlgeschlagen] [--apply]` im Code-Ordner, als Benutzer und mit der `.env` der storage-api. Ohne `--apply` wird nur gezählt. Referenzen werden vorher wie beim Registrieren geprüft.
+
+**Prüfen:** `celery -A celery_app inspect active_queues -d transcoding@<host> --timeout 5` (mit `.env` und `CELERY_TASK_MODULES=tasks.transcoding`) nennt die Warteschlange `transcoding`. Tests: `tests/test_hls_lokal_7000.py`.
+
+**Rückweg:** voriger Commit, keine Migration. Objekte mit `nicht_eingerichtet` bleiben so stehen und werden wie Objekte ohne Status behandelt.
+
 ## HLS privater Videos nur signiert (#6125)
 
 nginx liefert Playlists und Segmente (`.m3u8`, `.ts`) direkt aus dem Upload-Verzeichnis. Bis #6125 prüfte es dabei nichts. Wer die HLS-Adresse eines privaten Videos kannte, spielte es ohne Anmeldung und ohne Ablauf ab. Jetzt fragt nginx vor jedem HLS-Abruf storage-api (`auth_request` auf `GET /storage/hls-zugang`, Code `storage/hls_zugang.py`) und liefert nur bei 200:

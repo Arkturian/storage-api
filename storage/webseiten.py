@@ -257,7 +257,7 @@ async def _veroeffentlichen(db, bereich: Bereich, obj, *, neu: bool) -> bool:
             db.commit()
         veroeffentlicht = bool(obj.is_public)
     # no status yet: never queued, e.g. because the queue was down in an earlier run
-    if (obj.mime_type or "").startswith("video/") and (neu or obj.transcoding_status is None):
+    if (obj.mime_type or "").startswith("video/") and (neu or obj.transcoding_status in (None, "nicht_eingerichtet")):
         if quelle is not None:
             enqueue_transcoding(obj.id, quelle)
     return veroeffentlicht
