@@ -18,7 +18,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from database import SessionLocal  # noqa: E402
+import database  # noqa: E402  (looked up per run, not bound at import)
 from models import StorageObject  # noqa: E402
 from storage.transcoding_helper import NICHT_EINGERICHTET, TranscodingHelper, enqueue_transcoding  # noqa: E402
 
@@ -67,7 +67,7 @@ def main(argv=None) -> int:
     ap.add_argument("--apply", action="store_true")
     a = ap.parse_args(argv)
     grund = TranscodingHelper.grund_aus()
-    db = SessionLocal()
+    db = database.SessionLocal()
     try:
         objekte = kandidaten(db, a.mandant, a.auch_fehlgeschlagen, a.haengend_stunden)
         print(f"{len(objekte)} videos without a stream" + ("" if a.apply else " (count only, --apply queues)"))
