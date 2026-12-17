@@ -575,7 +575,10 @@ def health():
     return {"status": "healthy", "service": "storage-api", "commit": STARTUP_COMMIT,
             "encryption_ready": _load_encryption_config().serving,
             # #7000: whether AI tasks are queued here at all (STORAGE_KI_ARBEITER)
-            "ki_arbeiter": bool(settings.STORAGE_KI_ARBEITER)}
+            "ki_arbeiter": bool(settings.STORAGE_KI_ARBEITER),
+            # #7368: the share host entry /storage/f is installed. The customer run
+            # points the files vhost at it only when this is true (Cloud-worker).
+            "freigabe_eingang": any(m.cls is _ShareHostEntry for m in app.user_middleware)}
 
 if __name__ == "__main__":
     import uvicorn

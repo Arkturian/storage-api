@@ -537,7 +537,7 @@ Welche Wege der Freigabe-Host ausliefert, legt der nginx-vhost fest, nicht die s
 1. storage-api mit `/storage/f`;
 2. danach der vhost: am Kern `/etc/nginx/sites-available/files-arkturian`, auf Kunden `oberflaeche-vhost.sh` (Art `storage-freigabe`) der cloud-api.
 
-Kommt der vhost zuerst, antwortet jeder Link mit 404.
+Kommt der vhost zuerst, antwortet jeder Link mit 404. Deshalb meldet `/health` das Feld `freigabe_eingang: true`, sobald der Eingang da ist. Der Kundenlauf schreibt den vhost nur dann auf `/storage/f`, sonst bleibt `/storage/media` (Cloud-worker, 0a9d1449).
 
 **Prüfen:**
 - Tests: `tests/test_share_entry_7368.py`.

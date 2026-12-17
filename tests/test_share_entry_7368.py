@@ -244,3 +244,7 @@ def test_a_new_object_has_no_history(env):
     s.add(o); s.commit()
     assert "freigabe_namen" not in (o.metadata_json or {})
     s.close()
+
+
+def test_health_says_the_share_entry_is_there(env):
+    assert env.c.get("/health").json()["freigabe_eingang"] is True
