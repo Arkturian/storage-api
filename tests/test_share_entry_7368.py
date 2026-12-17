@@ -26,6 +26,7 @@ from models import StorageObject, User  # noqa: E402
 from storage import routes as storage_routes  # noqa: E402
 
 DATA = b"%PDF-1.4 Bericht\n" * 50
+CS = {k: f"{k:0<6}" + "a1b2c3d4e5f60718293a4b5c6d7e8f90" for k in ("pub", "jp", "priv", "gone")}
 
 
 @pytest.fixture
@@ -54,12 +55,13 @@ def env(tmp_path, monkeypatch):
     s.add(owner); s.commit()
     objs = {}
     for k, name, public in (("pub", "Bericht März 2026.pdf", True), ("jp", "報告.pdf", True),
-                            ("priv", "Lohnzettel.pdf", False), ("gone", "Weg.pdf", True)):
+                            ("priv", "Lohnzettel.pdf", False), ("gone", "Weg.pdf", True), ("nocs", "写真.pdf", True)):
         key = f"u{owner.id}_{k}.pdf"
         (media / key).write_bytes(DATA)
         o = StorageObject(object_key=key, tenant_id="arkturian", owner_user_id=owner.id, is_public=public,
                           original_filename=name, mime_type="application/pdf", file_size_bytes=len(DATA),
                           file_url=f"/uploads/storage/media/arkturian/{key}", ai_safety_status="completed",
+                          checksum=None if k == "nocs" else CS[k],
                           metadata_json={} if public else {"private_media": True},
                           tombstoned_at=datetime.utcnow() if k == "gone" else None)
         s.add(o); s.commit()
@@ -124,11 +126,23 @@ def test_only_get_and_head(env):
     assert r.status_code == 404
 
 
-def test_name_without_latin_letters_is_the_bare_id(env):
+def test_name_without_latin_letters_takes_the_checksum(env):
+    from storage.url_builder import build_share_url
     jp = env.objs["jp"]
-    assert env.c.get(f"/storage/f/{jp}").status_code == 200
+    url = build_share_url(jp, "報告.pdf", True, CS["jp"])
+    assert url == f"https://files.example.test/{jp}/{CS['jp'][:12]}.pdf"
+    assert env.c.get(url.replace("https://files.example.test", "/storage/f")).status_code == 200
+    _no_match(env.c.get(f"/storage/f/{jp}"))
     _no_match(env.c.get(f"/storage/f/{jp}/pdf"))
-    _no_match(env.c.get(f"/storage/f/{jp}/x.pdf"))
+    _no_match(env.c.get(f"/storage/f/{jp}/{CS['jp'][:11]}.pdf"))
+
+
+def test_no_share_name_means_no_share_link(env):
+    from storage.url_builder import build_share_url
+    nocs = env.objs["nocs"]
+    assert build_share_url(nocs, "写真.pdf", True, None) is None
+    _no_match(env.c.get(f"/storage/f/{nocs}"))
+    _no_match(env.c.get(f"/storage/f/{nocs}/pdf"))
 
 
 def test_private_keeps_needing_the_signature(env):
@@ -178,3 +192,55 @@ def test_rename_both_ways_in_one_patch(env):
 
 def test_media_route_is_unchanged(env):
     assert env.c.get(f"/storage/media/{env.objs['pub']}").status_code == 200
+
+
+def test_reset_of_metadata_keeps_earlier_names(env):
+    pub = env.objs["pub"]
+    assert env.c.patch(f"/storage/objects/{pub}", json={"original_filename": "Bericht April.pdf"}).status_code == 200
+    assert env.c.patch(f"/storage/objects/{pub}", json={"metadata_json": None}).status_code == 200
+    assert env.c.get(f"/storage/f/{pub}/Bericht-Maerz-2026.pdf").status_code == 200
+
+
+def test_reset_of_metadata_with_a_rename_keeps_all_names(env):
+    pub = env.objs["pub"]
+    assert env.c.patch(f"/storage/objects/{pub}", json={"original_filename": "Bericht April.pdf"}).status_code == 200
+    r = env.c.patch(f"/storage/objects/{pub}", json={"metadata_json": None, "original_filename": "Bericht Mai.pdf"})
+    assert r.status_code == 200, r.text[:300]
+    for n in ("Bericht-Maerz-2026.pdf", "Bericht-April.pdf", "Bericht-Mai.pdf"):
+        assert env.c.get(f"/storage/f/{pub}/{n}").status_code == 200, n
+
+
+def test_earlier_names_stay_in_the_row_and_out_of_every_answer(env):
+    pub = env.objs["pub"]
+    r = env.c.patch(f"/storage/objects/{pub}", json={"original_filename": "Bericht April.pdf"})
+    assert r.status_code == 200 and "freigabe_namen" not in (r.json().get("metadata_json") or {})
+    assert "Maerz" not in r.text
+    r = env.c.get(f"/storage/objects/{pub}")
+    assert r.status_code == 200, r.text[:300]
+    assert "freigabe_namen" not in r.text and "Maerz" not in r.text
+    r = env.c.get("/storage/list")
+    assert r.status_code == 200 and "freigabe_namen" not in r.text and "Maerz" not in r.text
+    s = env.S()
+    assert s.get(StorageObject, pub).metadata_json["freigabe_namen"] == ["Bericht-Maerz-2026.pdf"]
+    s.close()
+
+
+def test_new_bytes_keep_the_checksum_name_of_the_old_link(env):
+    jp = env.objs["jp"]
+    s = env.S()
+    o = s.get(StorageObject, jp)
+    o.checksum = "ffffffffffff" + "0" * 20
+    s.commit(); s.close()
+    assert env.c.get(f"/storage/f/{jp}/ffffffffffff.pdf").status_code == 200
+    assert env.c.get(f"/storage/f/{jp}/{CS['jp'][:12]}.pdf").status_code == 200
+
+
+def test_a_new_object_has_no_history(env):
+    s = env.S()
+    o = StorageObject(object_key="k-neu", tenant_id="arkturian", owner_user_id=1, is_public=True,
+                      original_filename="報告.pdf", mime_type="application/pdf", file_size_bytes=1,
+                      checksum="c" * 32, metadata_json={})
+    o.original_filename = "Neu.pdf"
+    s.add(o); s.commit()
+    assert "freigabe_namen" not in (o.metadata_json or {})
+    s.close()

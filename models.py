@@ -2,7 +2,7 @@ from sqlalchemy import BigInteger, Column, LargeBinary, Integer, String, Boolean
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import relationship
 from datetime import datetime
-from pydantic import BaseModel
+from pydantic import BaseModel, field_serializer
 from typing import Optional, List, Dict, Any
 from enum import Enum
 
@@ -378,6 +378,12 @@ class AsyncTask(Base):
 
 
 # Pydantic Models for API
+# #7368: earlier share names (storage/share_names.py). Kept in the row so links
+# handed out before a rename keep working, never shown in an answer: an old
+# file name may hold what a rename meant to remove.
+FREIGABE_NAMEN_KEY = "freigabe_namen"
+
+
 class StorageObjectResponse(BaseModel):
     id: int
     owner_user_id: Optional[int] = None  # Some legacy objects have no owner
@@ -444,6 +450,13 @@ class StorageObjectResponse(BaseModel):
 
     class Config:
         from_attributes = True
+
+    @field_serializer("metadata_json")
+    def _without_server_keys(self, md: Optional[Dict[str, Any]]):
+        # #7368: serialized, so it holds however metadata_json was filled or assigned.
+        if isinstance(md, dict) and FREIGABE_NAMEN_KEY in md:
+            return {k: v for k, v in md.items() if k != FREIGABE_NAMEN_KEY}
+        return md
 
 
 class StorageListResponse(BaseModel):

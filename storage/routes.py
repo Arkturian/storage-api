@@ -1957,7 +1957,7 @@ def _hydrate_storage_urls(response_obj, storage_obj, request) -> None:
         response_obj.file_url = urls["file_url"]
         response_obj.thumbnail_url = urls["thumbnail_url"]
         response_obj.webview_url = urls["webview_url"]
-        response_obj.share_url = build_share_url(storage_obj.id, storage_obj.original_filename, bool(storage_obj.is_public))
+        response_obj.share_url = build_share_url(storage_obj.id, storage_obj.original_filename, bool(storage_obj.is_public), storage_obj.checksum)
     except Exception as _e:
         logging.getLogger("gunicorn.error").warning(
             f"_hydrate_storage_urls failed for obj {getattr(storage_obj, 'id', None)}: {_e}"
@@ -6637,7 +6637,7 @@ def get_object_metadata(
     response_obj.file_url = urls["file_url"]
     response_obj.thumbnail_url = urls["thumbnail_url"]
     response_obj.webview_url = urls["webview_url"]
-    response_obj.share_url = build_share_url(obj.id, obj.original_filename, bool(obj.is_public))
+    response_obj.share_url = build_share_url(obj.id, obj.original_filename, bool(obj.is_public), obj.checksum)
     # #2568: the owner and real admins see the scopes the object is bound to.
     # Before, GET always said null, and agents read that as "not bound".
     if current_user is not None and (obj.owner_user_id == current_user.id or _is_privileged_admin(current_user, db)):
@@ -6940,7 +6940,7 @@ def list_objects(
         response_obj.file_url = urls["file_url"]
         response_obj.thumbnail_url = urls["thumbnail_url"]
         response_obj.webview_url = urls["webview_url"]
-        response_obj.share_url = build_share_url(storage_obj.id, storage_obj.original_filename, bool(storage_obj.is_public))
+        response_obj.share_url = build_share_url(storage_obj.id, storage_obj.original_filename, bool(storage_obj.is_public), storage_obj.checksum)
         if getattr(storage_obj, "encrypted", False):
             # #3230: placeholder name in lists (no KMS call per row), no derivatives.
             response_obj.thumbnail_url = None
@@ -8216,7 +8216,7 @@ def get_public_object(
         raise HTTPException(status_code=404, detail="Public object not found")
     
     response_obj = StorageObjectResponse.from_orm(obj)
-    response_obj.share_url = build_share_url(obj.id, obj.original_filename, True)
+    response_obj.share_url = build_share_url(obj.id, obj.original_filename, True, obj.checksum)
     return _strip_owner_for_anonymous(response_obj)
 
 

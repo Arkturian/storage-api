@@ -36,7 +36,23 @@ def _share_name(original_filename: Optional[str]) -> str:
     return name
 
 
-def build_share_url(object_id: int, original_filename: Optional[str], is_public: bool) -> Optional[str]:
+def share_name(original_filename: Optional[str], checksum: Optional[str] = None) -> str:
+    """The name in a share link: the readable file name, or (#7368) when none
+    is left, the first 12 characters of the checksum plus the extension, so
+    the link cannot be guessed from the id. "" when neither exists."""
+    name = _share_name(original_filename)
+    if name:
+        return name
+    cs = re.sub(r"[^A-Za-z0-9]", "", checksum or "")[:12]
+    if len(cs) < 12:
+        return ""
+    base = (original_filename or "").replace("\\", "/").rsplit("/", 1)[-1]
+    ext = base.rpartition(".")[2] if "." in base else ""
+    return f"{cs}.{ext}" if re.fullmatch(r"[A-Za-z0-9]{1,8}", ext) else cs
+
+
+def build_share_url(object_id: int, original_filename: Optional[str], is_public: bool,
+                    checksum: Optional[str] = None) -> Optional[str]:
     """Link meant to be handed to people outside: <share host>/<id>/<name>.
 
     Only for public objects — the share host changes the address, not the
@@ -44,13 +60,15 @@ def build_share_url(object_id: int, original_filename: Optional[str], is_public:
     a share host is configured (storage.freigabe_adresse, #4754, else
     STORAGE_SHARE_BASE_URL): the host exists per instance, and a
     hard-coded default would hand out links into another instance's DB.
+    #7368: the share host serves only <id>/<name>, never the bare id, so
+    without any share name there is no share link.
     """
     from storage.config_fakten import freigabe_adresse
     base = freigabe_adresse()  # #4754: Config-API, sonst STORAGE_SHARE_BASE_URL
     if not base or not is_public:
         return None
-    name = _share_name(original_filename)
-    return f"{base}/{int(object_id)}/{quote(name)}" if name else f"{base}/{int(object_id)}"
+    name = share_name(original_filename, checksum)
+    return f"{base}/{int(object_id)}/{quote(name)}" if name else None
 
 
 def build_storage_urls(

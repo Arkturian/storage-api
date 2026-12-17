@@ -36,7 +36,7 @@ from database import get_db
 from models import MediaGrant, ShareLink, StorageObject, User
 from storage import abuse_check as _abuse
 from storage import routes as R
-from storage.url_builder import _share_name
+from storage.url_builder import _share_name, share_name
 
 router = APIRouter()
 
@@ -254,7 +254,7 @@ def open_share_link(token: str, request: Request, name: Optional[str] = None, db
     except RuntimeError:
         raise HTTPException(status_code=503, detail={"error": "signing not configured", "code": "signing_unavailable"}, headers=_NO_LEAK)
     qs = urlencode(params)
-    nice = _share_name(obj.original_filename)
+    nice = share_name(obj.original_filename, obj.checksum)  # #7368: the name the share host checks
     if _is_share_host(request):
         loc = f"/{obj.id}" + (f"/{quote(nice)}" if nice else "") + f"?{qs}"
     else:
