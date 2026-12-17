@@ -29,6 +29,7 @@ install_access_log_redaction()
 
 import os
 import re
+from typing import Optional
 from fastapi import FastAPI, Request, Response
 from storage import cors as _cors
 from storage import routes as storage_routes
@@ -608,6 +609,52 @@ class _MediaFilenameAlias:
 
 # Added last = outermost, so the HEAD middleware and the router see the bare id.
 app.add_middleware(_MediaFilenameAlias)
+
+
+# --- Share host entry: /storage/f/{id}[/{name}] (#7368) ---------------------
+# nginx sends files.<instance>/<id>[/<name>] here instead of /storage/media/<id>.
+# Only the name share_url names (or an earlier one) passes; then the request
+# continues as /storage/media/<id>, with every access rule of that route
+# (signature, private objects, Range, HEAD, variants). Anything else is the
+# same 404, so a number alone no longer finds a public object.
+_SHARE_ENTRY_RE = re.compile(r"^/storage/f/(\d{1,12})(?:/([^/]{1,200}))?/?$")
+_SHARE_ENTRY_404 = {"Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer"}
+
+
+def _share_entry_ok(object_id: int, name: Optional[str]) -> bool:
+    from storage import share_names
+    db = SessionLocal()
+    try:
+        obj = db.query(StorageObject).filter(StorageObject.id == object_id).first()
+        if obj is None or getattr(obj, "tombstoned_at", None) is not None or getattr(obj, "encrypted", False):
+            return False
+        return share_names.name_matches(obj, name)
+    finally:
+        db.close()
+
+
+class _ShareHostEntry:
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") == "http":
+            m = _SHARE_ENTRY_RE.match(scope.get("path", ""))
+            if m:
+                from starlette.concurrency import run_in_threadpool
+                from starlette.responses import JSONResponse
+                if scope.get("method") not in ("GET", "HEAD") or not await run_in_threadpool(
+                        _share_entry_ok, int(m.group(1)), m.group(2)):
+                    await JSONResponse({"detail": "Not found"}, status_code=404, headers=_SHARE_ENTRY_404)(scope, receive, send)
+                    return
+                scope = dict(scope)
+                scope["path"] = f"/storage/media/{int(m.group(1))}"
+                scope["raw_path"] = scope["path"].encode()
+        await self.app(scope, receive, send)
+
+
+app.add_middleware(_ShareHostEntry)
+import storage.share_names  # noqa: E402,F401  #7368: keeps earlier share names on rename
 
 # #2916: sandbox active documents (HTML/SVG/XML/JS) wherever they are served.
 from storage.active_content import ActiveContentGuard  # noqa: E402

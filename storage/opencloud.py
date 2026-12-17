@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import Iterator, List, Optional
 
 from storage.cache_files import drop_derivatives
+import storage.share_names  # noqa: F401  #7368: a rename here keeps the earlier share name
 
 logger = logging.getLogger(__name__)
 

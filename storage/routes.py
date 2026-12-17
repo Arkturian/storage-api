@@ -7492,6 +7492,11 @@ async def update_object_metadata(
         _new_md["private_media"] = True
         update_data["metadata_json"] = _new_md
 
+    # #7368: earlier share names are server-owned, a PATCH neither sets nor clears them.
+    if "metadata_json" in update_data:
+        from storage import share_names as _share_names
+        update_data["metadata_json"] = _share_names.keep_server_keys(_old_md, update_data["metadata_json"])
+
     # Check if ai_context_metadata is being updated
     # #3230: encrypted stays private for good; the stored name is a placeholder.
     if getattr(obj, "encrypted", False):

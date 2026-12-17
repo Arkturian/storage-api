@@ -516,6 +516,31 @@ Welche Wege der Freigabe-Host ausliefert, legt der nginx-vhost fest, nicht die s
 
 **Rückweg:** Revert. Dann gilt allein die Variable.
 
+### Nur mit dem Namen aus `share_url` (#7368)
+
+**Zweck:** Eine öffentliche Datei findet auf dem Freigabe-Host nur, wer den Link bekommen hat. Bis 17.12.2026 hat der vhost den Namen verworfen, und die Nummer allein genügte. Man konnte die Dateien also durchzählen.
+
+**Weg:** Der vhost leitet `/<id>[/<name>]` an `/storage/f/<id>[/<name>]` weiter, nicht mehr an `/storage/media/<id>`. Die Middleware `_ShareHostEntry` (`main.py`) prüft das Objekt und den Namen (`storage/share_names.py`).
+- **Passt es,** geht der Aufruf als `/storage/media/<id>` weiter, mit allen Regeln dieses Wegs: Signatur, private Objekte, Range, HEAD, Varianten.
+- **Es passt nur:** der Name, den `share_url` nennt (`_share_name(original_filename)`), oder ein früherer.
+- **Ohne Namen** passt es nur, wenn `share_url` selbst keinen hat (nicht-lateinische Dateinamen).
+- **Sonst:** 404 `{"detail":"Not found"}` mit `no-store`. Das gilt gleich für die nackte Nummer, einen falschen Namen, eine unbekannte, gelöschte oder verschlüsselte Nummer und andere Methoden als GET/HEAD.
+- Die Weiterleitung von `/s/<token>` erzeugt `/<id>/<name>?sig…` und passt.
+
+**Frühere Namen:** Ändert sich `original_filename` (PATCH, PUT `/files`, Referenz, OpenCloud), kommt der bisherige Freigabename nach `metadata_json.freigabe_namen`, höchstens 10. Der Schlüssel gehört dem Server: Ein PATCH von `metadata_json` setzt und löscht ihn nicht. Umbenennungen von vor dem 17.12.2026 kennt der Storage nicht.
+
+**Konfiguration:** keine. Die Reihenfolge zählt:
+1. storage-api mit `/storage/f`;
+2. danach der vhost: am Kern `/etc/nginx/sites-available/files-arkturian`, auf Kunden `oberflaeche-vhost.sh` (Art `storage-freigabe`) der cloud-api.
+
+Kommt der vhost zuerst, antwortet jeder Link mit 404.
+
+**Prüfen:**
+- Tests: `tests/test_share_entry_7368.py`.
+- Von außen: ein echter Link `files.<…>/<id>/<name>` ergibt 200. `files.<…>/<id>` und `files.<…>/<id>/x.png` ergeben 404 `application/json`.
+
+**Rückweg:** Im vhost `proxy_pass …/storage/media/$mid$is_args$args` wieder einsetzen, dann `nginx -t` und reload. Danach den Commit zurücknehmen. Die gemerkten Namen bleiben in `metadata_json` stehen und stören nicht. Zuletzt geprobt: noch nicht.
+
 ### Mehrere Namen des Freigabe-Hosts (#4898)
 
 **Zweck:** Ein Kunde bekommt einen Anzeigenamen (etwa `files.agentos.neo-it.net` neben `files.neoit.arkturian.com`). Links, die unter dem alten Namen hinausgegangen sind, sollen weiter gehen.
