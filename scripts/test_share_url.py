@@ -29,7 +29,11 @@ for raw, want in NAMES.items():
 
 checks = [
     (build_share_url(7, "a b.pdf", True), "https://files.example.test/7/a-b.pdf"),
-    (build_share_url(7, "日本.png", True), "https://files.example.test/7"),
+    # #7368: the share host never serves the bare id; without a readable name
+    # the link takes 12 characters of the checksum, without one there is none.
+    (build_share_url(7, "日本.png", True), None),
+    (build_share_url(7, "日本.png", True, "0123456789abcdef0123"), "https://files.example.test/7/0123456789ab.png"),
+    (build_share_url(7, "a b.pdf", True, "0123456789abcdef0123"), "https://files.example.test/7/a-b.pdf"),
     (build_share_url(7, "a.pdf", False), None),
 ]
 os.environ["STORAGE_SHARE_BASE_URL"] = ""
