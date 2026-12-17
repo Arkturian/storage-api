@@ -545,7 +545,7 @@ Kommt der vhost zuerst, antwortet jeder Link mit 404.
 
 **Grenze:** Ein Freigabe-Link (`/s/<token>`) auf eine Datei ohne Namen und ohne Prüfsumme führt auf dem Freigabe-Host zu 404.
 
-**Rückweg:** Im vhost `proxy_pass …/storage/media/$mid$is_args$args` wieder einsetzen, dann `nginx -t` und reload. Danach den Commit zurücknehmen. Die gemerkten Namen bleiben in `metadata_json` stehen und stören nicht. Zuletzt geprobt: noch nicht.
+**Rückweg:** Im vhost `proxy_pass …/storage/media/$mid$is_args$args` wieder einsetzen, dann `nginx -t` und reload. Danach den Commit zurücknehmen. Die gemerkten Namen bleiben in `metadata_json` stehen und stören nicht. Zuletzt geprobt: 17.12.2026 am Kern. nginx zurück um 18:27:51Z, storage-api zurück auf 0c49bd9 um 18:28:17Z, Health grün um 18:28:23Z. Wieder vor auf 48fc3e3 um 18:28:29Z, Health grün um 18:28:35Z, nginx vor um 18:28:41Z. Die Worker waren beide Male aktiv.
 
 ### Mehrere Namen des Freigabe-Hosts (#4898)
 
