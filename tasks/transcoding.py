@@ -8,7 +8,18 @@ from typing import Optional
 from celery import Task
 from .base import BaseStorageTask
 
+# #7000: loaded with the worker, while its code folder is on sys.path for
+# certain. The final failure below must be able to say so on the object even
+# when a module the task loads later is missing (cerne, 17.12.2026:
+# "No module named 'models'" in a unit without PYTHONPATH).
+import database
+import models
+
 logger = logging.getLogger(__name__)
+
+# The same value as storage.transcoding_helper.NICHT_EINGERICHTET (the test
+# holds them together); that module is not loaded here with the worker.
+NICHT_EINGERICHTET = "nicht_eingerichtet"
 
 
 class TranscodingTask(BaseStorageTask):
@@ -35,6 +46,28 @@ def _reference_source_problem(source_path: Optional[str]) -> Optional[str]:
     except (OSError, RuntimeError):
         return "reference source file is missing"
     return None
+
+
+def _vermerken_gescheitert(storage_object_id: int, exc: BaseException) -> None:
+    """#7000: the task gave up after its retries. If the object still shows a
+    pending attempt ("queued" or "processing"), it says why instead of staying
+    "queued" for good. A missing module is a fault in how the worker is set
+    up: "nicht_eingerichtet", which the backlog run (scripts/hls_nachholen.py)
+    queues again once the worker is repaired. Anything else is "failed" and is
+    not retried on its own, so a broken video does not occupy ffmpeg every
+    hour. A finished or newer state is left alone."""
+    aufbau = isinstance(exc, ImportError)
+    stand = NICHT_EINGERICHTET if aufbau else "failed"
+    grund = (f"transcoding worker {'is not set up' if aufbau else 'gave up'}: "
+             f"{type(exc).__name__}: {exc}")[:500]
+    db = database.SessionLocal()
+    try:
+        obj = db.get(models.StorageObject, storage_object_id)
+        if obj is not None and obj.transcoding_status in ("queued", "processing"):
+            obj.transcoding_status, obj.transcoding_error = stand, grund
+            db.commit()
+    finally:
+        db.close()
 
 
 def _process_video_transcoding_impl(storage_object_id: int, source_path: Optional[str] = None) -> dict:
@@ -192,5 +225,11 @@ def process_video_transcoding(self, storage_object_id: int, source_path: Optiona
         return _process_video_transcoding_impl(storage_object_id, source_path)
     except Exception as exc:
         logger.error(f"Transcoding task failed for object {storage_object_id}: {exc}")
-        # Retry on failure
+        if self.request.retries >= self.max_retries:
+            # #7000: no retry left; the object says why (see _vermerken_gescheitert)
+            try:
+                _vermerken_gescheitert(storage_object_id, exc)
+            except Exception as db_error:
+                logger.error(f"Could not note the failure on object {storage_object_id}: {db_error}")
+            raise
         raise self.retry(exc=exc)
