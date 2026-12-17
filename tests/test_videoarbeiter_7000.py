@@ -130,6 +130,10 @@ def test_stuck_attempts_only_by_hand_and_only_when_old(lokal, tmp_path):
     neu = [q[0] for q in lokal["queued"][vorher:]]
     assert neu == [(alt,)], neu
     assert frisch not in [q[0][0] for q in lokal["queued"][vorher:]]
+    # queuing changes the row (new transcoding_queued_at): a second run right after takes nothing
+    danach = len(lokal["queued"])
+    assert hls_nachholen.main(["--haengend-stunden", "2", "--apply"]) == 0
+    assert len(lokal["queued"]) == danach
 
 
 def test_state_names_agree(echte):
