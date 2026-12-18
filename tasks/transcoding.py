@@ -3,6 +3,7 @@ Celery tasks for video transcoding
 """
 
 import logging
+from datetime import datetime
 from pathlib import Path
 from typing import Optional
 from celery import Task
@@ -107,6 +108,11 @@ def _process_video_transcoding_impl(storage_object_id: int, source_path: Optiona
         storage_obj.transcoding_status = "processing"
         storage_obj.transcoding_progress = 0
         storage_obj.transcoding_error = None
+        # #7000 H1 (Cloud-worker2): every attempt marks its start. A redelivered
+        # or retried attempt finds the row already "processing"/0, so without
+        # this nothing changes and updated_at keeps the first attempt's time;
+        # hls_nachholen --haengend-stunden would then queue a running video twice.
+        storage_obj.updated_at = datetime.utcnow()
         db.commit()
 
         # Get file path

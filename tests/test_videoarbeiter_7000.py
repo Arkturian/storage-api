@@ -136,6 +136,34 @@ def test_stuck_attempts_only_by_hand_and_only_when_old(lokal, tmp_path):
     assert len(lokal["queued"]) == danach
 
 
+def test_a_new_attempt_on_a_processing_row_is_not_stuck(lokal, tmp_path):
+    """#7000 H1: a redelivered attempt (worker restarted mid-run, task_acks_late)
+    finds the row already "processing"/0 from hours ago. While it runs, the
+    by-hand stuck run must not take the video again."""
+    import hls_nachholen
+    from storage import transcoding_helper
+    oid = _hochladen(lokal, _video(tmp_path / "q.mp4", sekunden=1))
+    s = lokal["S"]()
+    o = s.get(StorageObject, oid)
+    o.transcoding_status, o.transcoding_progress = "processing", 0
+    s.commit()
+    s.close()
+    _alt_machen(lokal, oid, 3)
+    gesehen = []
+
+    def waehrend(*a, **k):
+        db = lokal["S"]()
+        try:
+            gesehen.append([x.id for x in hls_nachholen.kandidaten(db, haengend_stunden=2)])
+        finally:
+            db.close()
+        return True
+
+    lokal["mp"].setattr(transcoding_helper.TranscodingHelper, "transcode_video_sync", staticmethod(waehrend))
+    lokal["T"]._process_video_transcoding_impl(oid, **lokal["queued"][-1][1])
+    assert gesehen == [[]], gesehen
+
+
 def test_state_names_agree(echte):
     from storage import transcoding_helper
     assert echte[0].NICHT_EINGERICHTET == transcoding_helper.NICHT_EINGERICHTET
