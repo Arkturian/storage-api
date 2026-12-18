@@ -348,6 +348,7 @@ NO_OBJECT_BYTES = {
     # metadata, grants, signatures, AI and embeddings of existing objects, administration
     ("POST", "/media/clear-cache"), ("POST", "/kg/embed/{object_id}"), ("POST", "/bulk-delete"),
     ("POST", "/admin/clean-tenant"), ("POST", "/admin/delete-tenant"), ("POST", "/principals/ensure"),
+    ("POST", "/principals/lookup"),  # #7538: reads a principal id, writes nothing
     ("POST", "/objects/{object_id}/analyze"), ("POST", "/asset-refs/batch"),
     ("POST", "/media/{object_id}/focal"), ("PUT", "/media/{object_id}/focal"),
     ("POST", "/objects/{object_id}/like"), ("PATCH", "/objects/{object_id}"),
