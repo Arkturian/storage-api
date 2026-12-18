@@ -202,7 +202,10 @@ old = open(old_p).read().splitlines()
 new = open(new_p).read().splitlines()
 moved = set(open(moved_p).read().splitlines())
 for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
-    if tag == "delete" and all(l in moved for l in old[i1:i2]):
+    # Only the private git+ requirement (and its comments) may move: a plain
+    # package that moved would silently leave requirements.txt (#7418 H1).
+    if tag == "delete" and all(l in moved and (l.strip().startswith(("git+", "#")) or not l.strip())
+                               for l in old[i1:i2]):
         continue
     if tag not in ("equal", "insert"):
         sys.exit(f"requirements.txt removes or changes lines ({tag} {old[i1:i2]!r}) — deploy that by hand")

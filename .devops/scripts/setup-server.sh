@@ -176,6 +176,8 @@ echo "Installing dependencies..."
 source $VENV_PATH/bin/activate
 pip install --upgrade pip -q
 pip install -r $REQUIREMENTS_FILE -q
+# #7418: the private transcoding package of the core is a separate file.
+if [ -f requirements-transcoding.txt ]; then pip install -r requirements-transcoding.txt -q; fi
 
 echo "✅ Python environment ready"
 EOF

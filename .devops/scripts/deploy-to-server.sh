@@ -215,6 +215,8 @@ cd "$DEPLOY_PATH"
 if [ -f "venv/bin/pip" ]; then
     source venv/bin/activate
     pip install -r requirements.txt -q
+    # #7418: the private transcoding package of the core is a separate file.
+    if [ -f requirements-transcoding.txt ]; then pip install -r requirements-transcoding.txt -q; fi
 fi
 EOF
 

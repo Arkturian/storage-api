@@ -345,5 +345,12 @@ run --expect "$C11"; rc=$?
 [[ $rc -ne 0 ]] && grep -q "removes or changes lines" "$T/out" && ok "refused" || { bad "exit $rc"; tail -5 "$T/out"; }
 live_req_c5 && [[ ! -e "$T/fake/events" ]] && ok "nothing touched" || bad "touched"
 
+echo "V) a plain package line moved into requirements-transcoding.txt: stops (only git+ may move), nothing touched"
+C12="$(c5_commit c12 $'git+https://example.invalid/mac-transcoding-api.git@dev\n' $'fastapi>=0.1\n')"
+seed_c5
+run --expect "$C12"; rc=$?
+[[ $rc -ne 0 ]] && grep -q "removes or changes lines" "$T/out" && ok "refused" || { bad "exit $rc"; tail -5 "$T/out"; }
+live_req_c5 && [[ ! -e "$T/fake/events" ]] && ok "nothing touched" || bad "touched"
+
 echo; echo "passed: $pass  failed: $failn"
 [[ $failn -eq 0 ]]
