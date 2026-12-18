@@ -61,6 +61,10 @@ TRANSCODING_TASK = "tasks.transcoding.process_video_transcoding"   # as register
 
 
 NICHT_EINGERICHTET = "nicht_eingerichtet"
+# #6934 M1 (ReviewCodex 37090): replaced with hls=false. The choice stays on the
+# object; enqueue_transcoding refuses it on every path until a replace without
+# hls=false lifts it.
+OHNE_STREAM = "ohne_stream"
 
 
 def _vermerken(storage_object_id: int, auftrag: str, grund: str) -> None:
@@ -102,6 +106,9 @@ def enqueue_transcoding(storage_object_id: int, source_path: Optional[Path] = No
     try:
         obj = db_session.get(StorageObject, storage_object_id)
         if obj is None or not (obj.mime_type or "").lower().startswith("video/"):
+            return False
+        if obj.transcoding_status == OHNE_STREAM:
+            logging.getLogger(__name__).info("storage object %s was replaced without a stream (hls=false): not queued", storage_object_id)
             return False
         if not TranscodingHelper.is_enabled():
             obj.transcoding_status = NICHT_EINGERICHTET

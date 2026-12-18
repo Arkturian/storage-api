@@ -7759,6 +7759,16 @@ async def replace_file(
     updated_obj.ai_safety_status = status_awaiting_check(updated_obj)
     updated_obj.safety_info = None
     updated_obj.ai_danger_potential = None
+    # #6934 M1: hls=false is kept with the new bytes, so no later path (backlog,
+    # PATCH is_public, a changed reference) builds the stream after all. A
+    # replace without hls=false lifts it again before queuing.
+    from storage.transcoding_helper import OHNE_STREAM
+    if (updated_obj.mime_type or "").lower().startswith("video/"):
+        if not hls:
+            updated_obj.transcoding_status = OHNE_STREAM
+            updated_obj.transcoding_error = None
+        elif updated_obj.transcoding_status == OHNE_STREAM:
+            updated_obj.transcoding_status = None
     db.commit()
     db.refresh(updated_obj)
 
