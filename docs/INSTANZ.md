@@ -739,7 +739,7 @@ Gateway-Uploads gehören `system@api` und sind an den Bereich des Agenten gebund
   - Verschlüsselte Objekte bleiben zu (`encrypted_sign_not_allowed`), auch für einen Schlüssel mit `may_sign_encrypted`.
 - **Prüfen:** Je ausgestellten Link steht `sign-delegiert key=… agent='…' mandant='…' scope=cloud-user:<n> id=<id>` im Journal von `storage-api`. Das Element der Antwort trägt `fuer_agent: true`.
 - **Konfiguration:** keine eigene.
-- **Grenzen:** Wer Besitzer ist, entscheidet allein cloud-api über auth-api. storage-api kennt keine Agenten. Eine Kennzeichnung „nur der Hochladende“ für einzelne Dateien gibt es noch nicht. Uploads sensibler Agenten, die an ihren Menschen gebunden sind, lesen damit auch seine anderen Agenten.
+- **Grenzen:** Nur Agenten, die an dem Knoten registriert sind, der signiert (am Kern: Agenten des Kerns). Agenten auf mac, studio, tommy und anderen Knoten bekommen über diesen Weg vorerst nichts (`not_granted`), weil ihr Zug am Heimatknoten liegt. Folge: #7543. Wer Besitzer ist, entscheidet allein cloud-api über auth-api. storage-api kennt keine Agenten. Eine Kennzeichnung „nur der Hochladende“ für einzelne Dateien gibt es noch nicht. Uploads sensibler Agenten, die an ihren Menschen gebunden sind, lesen damit auch seine anderen Agenten.
 
 - **Vertrag mit cloud-api:** cloud-api übernimmt aus dem zweiten Aufruf nur Elemente mit `fuer_agent: true` oder `public: true`. Ein älterer storage-api-Stand ignoriert das Feld und signiert im Personenbereich wie für das Portal. Seine Elemente tragen keine Kennzeichnung und werden deshalb verworfen. So ist die Reihenfolge beim Ausrollen und Zurücknehmen gleich.
 
