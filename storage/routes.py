@@ -2002,6 +2002,41 @@ def _personen_ablage_ensure_check(request: Request, db: Session, email: str) -> 
             "error": "this key creates only the person in X-On-Behalf-Of", "code": "principal_mismatch"})
 
 
+class PrincipalLookupRequest(BaseModel):
+    """#7538: look up a person's principal without creating it."""
+    email: str
+
+
+@router.post("/principals/lookup")
+def lookup_principal(
+    payload: PrincipalLookupRequest,
+    api_key: Optional[str] = Header(None, alias="X-API-KEY"),
+    db: Session = Depends(get_db),
+):
+    """The storage user id of a person, read only (#7538, ReviewCodex 38043 M2).
+
+    cloud-api needs the owner's id to sign in `cloud-user:<id>` for one of the
+    owner's agents. /principals/ensure would create an unknown address; this
+    route never writes. Only a service key without a route profile may ask
+    (the same keys that may call ensure without the #7056 narrowing). The
+    e-mail travels in the body, never in the URL, and is never logged.
+    Unknown address or machine account: 404 unknown_principal.
+    """
+    from auth import _service_key_row
+    from storage import principals as _principals
+
+    row = _service_key_row(api_key or "", db)
+    if row is None or getattr(row, "route_profile", None):
+        raise HTTPException(status_code=403, detail={"error": "principal lookup requires a full service key", "code": "not_a_service_key"})
+    try:
+        user = _principals.finden(db, payload.email)
+    except _principals.UngueltigeAdresse:
+        raise HTTPException(status_code=422, detail={"error": "a canonical e-mail address is required", "code": "invalid_email"})
+    if user is None:
+        raise HTTPException(status_code=404, detail={"error": "no principal for this address", "code": "unknown_principal"})
+    return {"id": user.id, "email": user.email}
+
+
 @router.post("/principals/ensure")
 def ensure_principal(
     request: Request,

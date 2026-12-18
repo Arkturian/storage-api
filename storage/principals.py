@@ -62,6 +62,15 @@ def sicherstellen(db: Session, email: str, display_name: Optional[str] = None,
     return user, True
 
 
+def finden(db: Session, email: str) -> Optional[User]:
+    """#7538: the principal of a person, only looked up, never created. None
+    for an unknown address and for machine accounts (`…@api`)."""
+    e = kanonisch(email)
+    if ist_maschinenkonto(e):
+        return None
+    return db.query(User).filter(User.email == e).first()
+
+
 def ist_maschinenkonto(email: Optional[str]) -> bool:
     """Accounts storage-api makes for keys, never people: system@api for the
     master key and <tenant>@api / <profile>.<tenant>@api for tenant and profile

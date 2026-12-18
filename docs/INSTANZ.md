@@ -741,9 +741,10 @@ Gateway-Uploads gehören `system@api` und sind an den Bereich des Agenten gebund
 - **Konfiguration:** keine eigene.
 - **Grenzen:** Nur Agenten, die an dem Knoten registriert sind, der signiert (am Kern: Agenten des Kerns). Agenten auf mac, studio, tommy und anderen Knoten bekommen über diesen Weg vorerst nichts (`not_granted`), weil ihr Zug am Heimatknoten liegt. Folge: #7543. Wer Besitzer ist, entscheidet allein cloud-api über auth-api. storage-api kennt keine Agenten. Eine Kennzeichnung „nur der Hochladende“ für einzelne Dateien gibt es noch nicht. Uploads sensibler Agenten, die an ihren Menschen gebunden sind, lesen damit auch seine anderen Agenten.
 
+- **Principal nur nachschlagen:** `POST /storage/principals/lookup {"email": …}` liefert `{id, email}` des Menschen und legt nie einen an (ReviewCodex 38043 M2). Fragen darf nur ein Dienstschlüssel ohne Routenprofil, sonst 403 `not_a_service_key`. Unbekannte Adressen und Maschinenkonten (`…@api`) ergeben 404 `unknown_principal`. Die Adresse steht nur im Rumpf und nie im Journal.
 - **Vertrag mit cloud-api:** cloud-api übernimmt aus dem zweiten Aufruf nur Elemente mit `fuer_agent: true` oder `public: true`. Ein älterer storage-api-Stand ignoriert das Feld und signiert im Personenbereich wie für das Portal. Seine Elemente tragen keine Kennzeichnung und werden deshalb verworfen. So ist die Reihenfolge beim Ausrollen und Zurücknehmen gleich.
 
-**Rückweg:** cloud-api-Teil oder diesen Commit zurücknehmen. Ohne Aufrufer wirkt das Feld nicht. Ohne diesen Commit verwirft cloud-api die Antworten (siehe Vertrag).
+**Rückweg:** Zuerst den cloud-api-Teil zurücknehmen, dann den storage-Bereich ganz bis zur Basis `5f69e01`. Ohne Aufrufer wirken `fuer_agent` und `/principals/lookup` nicht. Ohne den storage-Bereich findet cloud-api keinen Principal (404) und verwirft ungekennzeichnete Antworten (siehe Vertrag). Nie einen Zwischenstand einzeln mit dem neuen cloud-api-Teil betreiben: `8b6d21d` setzt `fuer_agent: true`, prüft aber noch keinen Mandanten (ReviewCodex 38043 H2).
 
 ## Speichernummern nicht zählbar (#5748)
 
