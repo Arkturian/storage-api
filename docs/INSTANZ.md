@@ -629,7 +629,7 @@ Varianten (`format`, `variant`, `width`, Trim), Videobilder, Audio-Umwandlungen,
 - Hat das Objekt schon einen Stream oder entsteht gerade einer, kommt 409 `hls_vorhanden`, und nichts wird geschrieben. Der Stream zeigte sonst weiter den alten Film.
 - Verschlüsselte Objekte haben nie einen Stream, das Feld ändert dort nichts.
 - **Die Wahl bleibt am Objekt** (#6934 M1, ReviewCodex #7000/37090): `hls=false` setzt `transcoding_status=ohne_stream`. `enqueue_transcoding` reiht ein solches Objekt auf keinem Weg ein: nicht beim Nachholen im Kundenlauf (`hls_nachholen`), nicht bei `PATCH is_public=true`, nicht bei einer geänderten Referenz, OpenCloud oder dem Webseiten-Abgleich. Ein späterer Austausch ohne `hls=false` hebt die Wahl auf und baut den Stream wie sonst. Videos ohne diese Wahl werden weiter nachgeholt.
-- **Rückweg:** voriger Commit, keine Migration. Das Feld wird dann ignoriert, und es entsteht wieder ein Stream. Ab dem Stand mit `ohne_stream` (#6934 M1): Der Stand davor nimmt solche Objekte beim Nachholen nicht, ein `PATCH is_public=true` reiht sie dort aber wieder ein.
+- **Rückweg:** voriger Commit, keine Migration. Das Feld wird dann ignoriert, und es entsteht wieder ein Stream. Ab dem Stand mit `ohne_stream` (#6934 M1): Der Stand davor nimmt solche Objekte beim Nachholen nicht, ein `PATCH is_public=true` reiht sie dort aber wieder ein. Live am Kern f7ccadf seit 18.12.2026 10:54Z. Zuletzt geprobt am 18.12.2026 am Kern: zurück auf afe1f3b um 10:55:01Z, Health grün um 10:55:07Z; wieder vor auf f7ccadf um 10:55:14Z, Health grün um 10:55:22Z (`storage/routes.py`, `storage/transcoding_helper.py`, `tasks/transcoding.py`). Alle Arbeiter beide Male aktiv.
 
 ## Varianten vergrößern nie (#5429)
 
