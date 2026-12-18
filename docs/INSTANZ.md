@@ -729,14 +729,15 @@ Gateway-Uploads gehören `system@api` und sind an den Bereich des Agenten gebund
 
 **Zweck:** Ein Agent soll lesen können, was sein Mensch hochgeladen hat oder was für ihn hochgeladen wurde (Alex, 18.12.2026: „privat heißt alle meine Agenten sollen zugreifen können“). Bisher bekam er über `assets_download` nur Dateien im eigenen Bereich `cloud-session:<Name>`.
 
-- **Weg:** cloud-api (`/api/agents/self/media-urls`) signiert zuerst im Bereich des Agenten. Für die übrigen IDs ermittelt sie den Besitzer des Agenten bei auth-api und ruft `POST /storage/sign` im Bereich `cloud-user:<n>` mit `fuer_agent=<Name>`.
+- **Weg:** cloud-api (`/api/agents/self/media-urls`) signiert zuerst im Bereich des Agenten. Für die übrigen IDs ermittelt sie den Besitzer des Agenten bei auth-api und ruft `POST /storage/sign` im Bereich `cloud-user:<n>` mit `fuer_agent=<Name>` und `agent_mandant=<Mandant des Agenten>`. Das geschieht nur, wenn hinter dem laufenden Zug allein der Besitzer und seine Agenten stehen (Cloud 38027).
 - **Regel in storage-api:** `fuer_agent` engt nur ein und öffnet nichts, was der Schlüssel nicht ohnehin darf.
   - Nur Personenbereiche (`cloud-user:`), sonst 422 `fuer_agent_scope`.
   - Der Name umfasst 1–100 druckbare Zeichen, sonst 422 `invalid_fuer_agent`.
+  - Pflichtfeld `agent_mandant` (sonst 422 `agent_mandant_fehlt`): Gelesen wird nur ein Objekt dieses Mandanten, gemessen an `origin_tenant`, ohne ihn an `tenant_id` (Cloud 38027). Bei 97 Besitzdateien am Kern fehlt `origin_tenant`; sie liegen alle in arkturian.
   - Es zählen nur Bindungen mit `granted_via` aus `routes.BESITZ_VIA` (`upload`, `nachtrag-5585`). Was andere dem Menschen geteilt haben (`share`, `share-ro`), bleibt für seine Agenten zu.
   - Keine Lesestufen und keine Mandantenlesung: `leser_mandanten` wird nicht beachtet.
   - Verschlüsselte Objekte bleiben zu (`encrypted_sign_not_allowed`), auch für einen Schlüssel mit `may_sign_encrypted`.
-- **Prüfen:** Je ausgestellten Link steht `sign-delegiert key=… agent='…' scope=cloud-user:<n> id=<id>` im Journal von `storage-api`. Das Element der Antwort trägt `fuer_agent: true`.
+- **Prüfen:** Je ausgestellten Link steht `sign-delegiert key=… agent='…' mandant='…' scope=cloud-user:<n> id=<id>` im Journal von `storage-api`. Das Element der Antwort trägt `fuer_agent: true`.
 - **Konfiguration:** keine eigene.
 - **Grenzen:** Wer Besitzer ist, entscheidet allein cloud-api über auth-api. storage-api kennt keine Agenten. Eine Kennzeichnung „nur der Hochladende“ für einzelne Dateien gibt es noch nicht. Uploads sensibler Agenten, die an ihren Menschen gebunden sind, lesen damit auch seine anderen Agenten.
 

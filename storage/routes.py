@@ -8519,6 +8519,9 @@ class SignRequest(BaseModel):
     # owned bindings (BESITZ_VIA), no level/tenant reads, never encrypted,
     # and every link gets a log line naming the agent.
     fuer_agent: Optional[str] = None
+    # #7538 (Cloud 38027): the agent's tenant. Required with fuer_agent; only
+    # objects of that tenant (origin_tenant, else tenant_id) are read.
+    agent_mandant: Optional[str] = None
 
 
 class SitzungEndeRequest(BaseModel):
@@ -8953,6 +8956,9 @@ def sign_media_links(
             raise HTTPException(status_code=403, detail={"error": "this session has ended", "code": "sitzung_beendet"})
 
     fuer_agent = _sign_fuer_agent(payload, scope)
+    agent_mandant = str(payload.agent_mandant or "").strip() if fuer_agent is not None else None
+    if fuer_agent is not None and not agent_mandant:
+        raise HTTPException(status_code=422, detail={"error": "fuer_agent needs agent_mandant", "code": "agent_mandant_fehlt"})
     ids = list(dict.fromkeys(int(i) for i in payload.ids))
     # #3329: a key flagged may_sign_intern (cloud-api, which checked that the
     # reader is signed in to this tenant) signs intern objects without a grant.
@@ -9012,6 +9018,9 @@ def sign_media_links(
             items.append({"id": oid, "url": url, "signed": False, "public": True}); continue
         if not public and oid not in granted and not level_ok and not tenant_ok:
             items.append({"id": oid, "error": "not_granted"}); continue
+        if not public and fuer_agent is not None and (_origin or o.tenant_id) != agent_mandant:
+            # #7538: an agent in another tenant does not read its person's files here.
+            items.append({"id": oid, "error": "not_granted"}); continue
         # #3230: only a key flagged may_sign_encrypted (cloud-api) mints links
         # for encrypted objects; the other signing keys of the tenant could
         # otherwise sign any agent's scope and read its encrypted files.
@@ -9050,7 +9059,7 @@ def sign_media_links(
             _item["ttl"] = _ttl
         if fuer_agent is not None and not public:
             _item["fuer_agent"] = True
-            print(f"✍️ sign-delegiert key={row.label or row.tenant_id} agent={fuer_agent!r} scope={scope} id={oid} ttl={_ttl}", flush=True)
+            print(f"✍️ sign-delegiert key={row.label or row.tenant_id} agent={fuer_agent!r} mandant={agent_mandant!r} scope={scope} id={oid} ttl={_ttl}", flush=True)
         items.append(_item)
         signed_n += 1
     expires = datetime.fromtimestamp(int(now) + min_ttl, tz=timezone.utc).isoformat().replace("+00:00", "Z")

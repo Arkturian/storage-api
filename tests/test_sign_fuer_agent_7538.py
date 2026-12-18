@@ -47,10 +47,15 @@ def env(tmp_path, monkeypatch):
                                 visibility_level="intern", metadata_json={}),
         "ungebunden": StorageObject(object_key="f", tenant_id="arkturian", is_public=False, metadata_json=dict(priv)),
         "oeffentlich": StorageObject(object_key="g", tenant_id="arkturian", is_public=True, metadata_json={}),
+        "kundenmandant": StorageObject(object_key="h", tenant_id="arkturian", origin_tenant="kunde",
+                                       is_public=False, metadata_json=dict(priv)),
+        "herkunft_eigen": StorageObject(object_key="i", tenant_id="arkturian", origin_tenant="arkturian",
+                                        is_public=False, metadata_json=dict(priv)),
     }
     s.add_all(objs.values()); s.commit()
     for k, via in (("eigen", "upload"), ("nachtrag", "nachtrag-5585"),
-                   ("geteilt", "share-ro:cloud-user:9"), ("verschl", "upload")):
+                   ("geteilt", "share-ro:cloud-user:9"), ("verschl", "upload"),
+                   ("kundenmandant", "upload"), ("herkunft_eigen", "upload")):
         s.add(MediaGrant(object_id=objs[k].id, scope=PERSON, granted_by_user_id=1, granted_via=via))
     s.commit()
     ids = {k: o.id for k, o in objs.items()}
@@ -72,6 +77,8 @@ def env(tmp_path, monkeypatch):
 
 
 def _post(c, ids, scope=PERSON, **extra):
+    if "fuer_agent" in extra:
+        extra.setdefault("agent_mandant", "arkturian")
     return c.post("/storage/sign", headers={"X-API-KEY": KEY},
                   json={"tenant": "arkturian", "scope": scope, "ids": list(ids), "ttl": 600, **extra})
 
@@ -88,7 +95,7 @@ def test_owned_bindings_sign_for_the_agent(env, capsys):
         assert it[ids[k]].get("signed") is True, it[ids[k]]
         assert it[ids[k]].get("fuer_agent") is True
     out = capsys.readouterr().out
-    assert f"sign-delegiert key=cloud-api agent='CloudV2-team' scope={PERSON} id={ids['eigen']}" in out
+    assert f"sign-delegiert key=cloud-api agent='CloudV2-team' mandant='arkturian' scope={PERSON} id={ids['eigen']}" in out
 
 
 def test_shared_to_the_person_stays_closed_for_her_agent(env):
@@ -138,3 +145,22 @@ def test_without_field_the_person_reads_as_before(env):
     it = _items(_post(c, [ids["geteilt"], ids["verschl"], ids["intern"]], leser_mandanten=["arkturian"]))
     assert all(it[ids[k]].get("signed") is True for k in ("geteilt", "verschl", "intern")), it
     assert not any("fuer_agent" in v for v in it.values())
+
+
+def test_only_objects_of_the_agents_tenant(env):
+    """Cloud 38027: origin_tenant (else tenant_id) must be the agent's tenant."""
+    c, ids = env
+    it = _items(_post(c, [ids["kundenmandant"], ids["herkunft_eigen"], ids["eigen"]], fuer_agent="CloudV2-team"))
+    assert it[ids["kundenmandant"]].get("error") == "not_granted", it
+    assert it[ids["herkunft_eigen"]].get("fuer_agent") is True and it[ids["eigen"]].get("fuer_agent") is True
+    it = _items(_post(c, [ids["eigen"], ids["herkunft_eigen"]], fuer_agent="Kunden-Agent", agent_mandant="kunde"))
+    assert all(v.get("error") == "not_granted" for v in it.values()), it
+    it = _items(_post(c, [ids["kundenmandant"]], fuer_agent="Kunden-Agent", agent_mandant="kunde"))
+    assert it[ids["kundenmandant"]].get("fuer_agent") is True
+
+
+@pytest.mark.parametrize("mandant", [None, "", "  "])
+def test_agent_mandant_required(env, mandant):
+    c, ids = env
+    r = _post(c, [ids["eigen"]], fuer_agent="CloudV2-team", agent_mandant=mandant)
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "agent_mandant_fehlt", r.text
