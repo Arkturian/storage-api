@@ -151,3 +151,25 @@ def test_wahl_beim_ersten_commit(env, queued, gesendet, monkeypatch, tmp_path, v
     r = _put(env, oid, _video(tmp_path, "blue"), hls="false")
     assert r.status_code == 200, r.text
     assert (beobachtet, gesendet, _obj(env, oid).transcoding_status) == ([(True, "ohne_stream")], [], "ohne_stream")
+
+
+@pytest.mark.parametrize("an", [True, False])
+def test_queueing_checks_the_choice_again_when_it_writes(env, queued, gesendet, monkeypatch, tmp_path, an):  # noqa: F811
+    """ReviewCodex #7000/37217: a replace with hls=false that commits between
+    enqueue_transcoding's read and its write must win. Mode on: nothing is
+    sent and the row is not overwritten with "queued"; mode off: the row is
+    not overwritten with "nicht_eingerichtet" (the backlog would take it)."""
+    import database
+    from models import StorageObject
+    from storage import transcoding_helper as T
+    oid = _film(env, tmp_path, monkeypatch)
+    monkeypatch.setattr(database, "SessionLocal", env.S)
+
+    def dazwischen():
+        with env.S() as db:
+            db.get(StorageObject, oid).transcoding_status = T.OHNE_STREAM
+            db.commit()
+        return an
+    monkeypatch.setattr(T.TranscodingHelper, "is_enabled", staticmethod(dazwischen))
+    assert T.enqueue_transcoding(oid) is False
+    assert (gesendet, _obj(env, oid).transcoding_status) == ([], "ohne_stream")

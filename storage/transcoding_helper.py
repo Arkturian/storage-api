@@ -107,20 +107,29 @@ def enqueue_transcoding(storage_object_id: int, source_path: Optional[Path] = No
         obj = db_session.get(StorageObject, storage_object_id)
         if obj is None or not (obj.mime_type or "").lower().startswith("video/"):
             return False
-        if obj.transcoding_status == OHNE_STREAM:
-            logging.getLogger(__name__).info("storage object %s was replaced without a stream (hls=false): not queued", storage_object_id)
-            return False
+        # #6934 M1: a replace with hls=false may commit between this read and
+        # the write below. Each write is therefore one conditional UPDATE that
+        # checks the choice again (ReviewCodex #7000/37217), never a plain
+        # assignment over a row read earlier.
+        frei = (StorageObject.id == storage_object_id) & (
+            StorageObject.transcoding_status.is_(None) | (StorageObject.transcoding_status != OHNE_STREAM))
         if not TranscodingHelper.is_enabled():
-            obj.transcoding_status = NICHT_EINGERICHTET
-            obj.transcoding_error = TranscodingHelper.grund_aus() or "transcoding is not set up on this instance"
+            db_session.query(StorageObject).filter(frei).update(
+                {StorageObject.transcoding_status: NICHT_EINGERICHTET,
+                 StorageObject.transcoding_error: TranscodingHelper.grund_aus() or "transcoding is not set up on this instance"},
+                synchronize_session=False)
             db_session.commit()
             return False
-        obj.transcoding_status = "queued"
         md = dict(obj.metadata_json or {})
         auftrag = datetime.now(timezone.utc).isoformat()
         md["transcoding_queued_at"] = auftrag
-        obj.metadata_json = md
+        gesetzt = db_session.query(StorageObject).filter(frei).update(
+            {StorageObject.transcoding_status: "queued", StorageObject.metadata_json: md},
+            synchronize_session=False)
         db_session.commit()
+        if not gesetzt:
+            logging.getLogger(__name__).info("storage object %s was replaced without a stream (hls=false): not queued", storage_object_id)
+            return False
     finally:
         db_session.close()
     kwargs = {} if source_path is None else {"source_path": str(source_path)}
