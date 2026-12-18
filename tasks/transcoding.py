@@ -104,6 +104,12 @@ def _process_video_transcoding_impl(storage_object_id: int, source_path: Optiona
             logger.warning(f"⚠️ Storage object {storage_object_id} is not a video (mime: {storage_obj.mime_type})")
             return {"success": False, "error": "Not a video file"}
 
+        # #6934 M1: replaced without a stream after this task was queued.
+        from storage.transcoding_helper import OHNE_STREAM
+        if storage_obj.transcoding_status == OHNE_STREAM:
+            logger.info(f"storage object {storage_object_id} was replaced without a stream: not transcoded")
+            return {"success": False, "error": "replaced without a stream (hls=false)"}
+
         # Update status to processing
         storage_obj.transcoding_status = "processing"
         storage_obj.transcoding_progress = 0

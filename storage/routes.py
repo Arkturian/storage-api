@@ -7746,6 +7746,18 @@ async def replace_file(
         except EncryptionError as exc:
             raise _encryption_http_error(exc)
         return _hydrate_encrypted_response(StorageObjectResponse.from_orm(updated_obj), updated_obj, request)
+    # #6934 M1: hls=false is kept on the object, so no later path (backlog,
+    # PATCH is_public, a changed reference) builds the stream after all. It is
+    # set before the write, so the commit that stores the new bytes carries it
+    # (ReviewCodex round 2: a backlog run between two commits queued the video).
+    # A replace without hls=false lifts it again before queuing.
+    from storage.transcoding_helper import OHNE_STREAM
+    if (obj.mime_type or "").lower().startswith("video/"):
+        if not hls:
+            obj.transcoding_status = OHNE_STREAM
+            obj.transcoding_error = None
+        elif obj.transcoding_status == OHNE_STREAM:
+            obj.transcoding_status = None
     updated_obj = await update_file_and_record(db, storage_obj=obj, data=data)
     updated_obj.original_filename = file.filename or updated_obj.original_filename
 
@@ -7759,16 +7771,6 @@ async def replace_file(
     updated_obj.ai_safety_status = status_awaiting_check(updated_obj)
     updated_obj.safety_info = None
     updated_obj.ai_danger_potential = None
-    # #6934 M1: hls=false is kept with the new bytes, so no later path (backlog,
-    # PATCH is_public, a changed reference) builds the stream after all. A
-    # replace without hls=false lifts it again before queuing.
-    from storage.transcoding_helper import OHNE_STREAM
-    if (updated_obj.mime_type or "").lower().startswith("video/"):
-        if not hls:
-            updated_obj.transcoding_status = OHNE_STREAM
-            updated_obj.transcoding_error = None
-        elif updated_obj.transcoding_status == OHNE_STREAM:
-            updated_obj.transcoding_status = None
     db.commit()
     db.refresh(updated_obj)
 

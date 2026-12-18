@@ -126,3 +126,28 @@ def test_other_videos_are_still_caught_up(env, queued, gesendet, monkeypatch, tm
     andere = _film(env, tmp_path, monkeypatch)
     _nachholen(env, monkeypatch)
     assert gesendet == [andere]
+
+
+@pytest.mark.parametrize("vorher", [None, "nicht_eingerichtet"])
+def test_wahl_beim_ersten_commit(env, queued, gesendet, monkeypatch, tmp_path, vorher):  # noqa: F811
+    """ReviewCodex round 2 (#7000/37217), taken over as written: a backlog run
+    right after the new bytes are committed must already see the choice."""
+    from storage import cache_files
+    from scripts import hls_nachholen as h
+    from models import StorageObject
+    oid = _film(env, tmp_path, monkeypatch, status=vorher)
+    alt = _obj(env, oid).checksum
+    beobachtet = []
+    monkeypatch.setattr(h.database, "SessionLocal", env.S)
+    orig = cache_files.drop_derivatives
+
+    def nachholen(obj):
+        with env.S() as db:
+            x = db.get(StorageObject, oid)
+            beobachtet.append((x.checksum != alt, x.transcoding_status))
+        assert h.main(["--apply"]) == 0
+        return orig(obj)
+    monkeypatch.setattr(cache_files, "drop_derivatives", nachholen)
+    r = _put(env, oid, _video(tmp_path, "blue"), hls="false")
+    assert r.status_code == 200, r.text
+    assert (beobachtet, gesendet, _obj(env, oid).transcoding_status) == ([(True, "ohne_stream")], [], "ohne_stream")

@@ -167,3 +167,24 @@ def test_a_new_attempt_on_a_processing_row_is_not_stuck(lokal, tmp_path):
 def test_state_names_agree(echte):
     from storage import transcoding_helper
     assert echte[0].NICHT_EINGERICHTET == transcoding_helper.NICHT_EINGERICHTET
+
+
+def test_a_task_for_a_video_replaced_without_stream_does_nothing(lokal, tmp_path):
+    """#6934 M1: a task queued before PUT hls=false must not build the stream
+    when it runs afterwards; the choice stays on the object."""
+    from storage import transcoding_helper
+    oid = _hochladen(lokal, _video(tmp_path / "o.mp4", sekunden=1))
+    s = lokal["S"]()
+    s.get(StorageObject, oid).transcoding_status = transcoding_helper.OHNE_STREAM
+    s.commit()
+    s.close()
+    gerufen = []
+    lokal["mp"].setattr(transcoding_helper.TranscodingHelper, "transcode_video_sync",
+                        staticmethod(lambda *a, **k: gerufen.append(a) or True))
+    ergebnis = lokal["T"]._process_video_transcoding_impl(oid, **lokal["queued"][-1][1])
+    s = lokal["S"]()
+    try:
+        assert (gerufen, ergebnis["success"], s.get(StorageObject, oid).transcoding_status) == \
+            ([], False, transcoding_helper.OHNE_STREAM)
+    finally:
+        s.close()
