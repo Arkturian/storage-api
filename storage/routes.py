@@ -8514,6 +8514,11 @@ class SignRequest(BaseModel):
     # 7038/I3: opaque session handle of the signer. Links then carry `s` and
     # stop opening once POST /storage/sign/sitzung-ende ended the handle.
     sitzung: Optional[str] = None
+    # #7538: the caller signs for one of this person's own agents (cloud-api
+    # checked the agent's owner at auth-api). Narrows only: person scope,
+    # owned bindings (BESITZ_VIA), no level/tenant reads, never encrypted,
+    # and every link gets a log line naming the agent.
+    fuer_agent: Optional[str] = None
 
 
 class SitzungEndeRequest(BaseModel):
@@ -8791,6 +8796,25 @@ def delete_media_grant(
     return {"object_id": obj.id, "scope": scope, "deleted": bool(n)}
 
 
+_FUER_AGENT_MAX = 100
+
+
+def _sign_fuer_agent(payload: "SignRequest", scope: str) -> Optional[str]:
+    """#7538: validated agent name for a delegated signing, or None.
+
+    Only a person scope can be read on behalf of that person's agent; the
+    name goes into the log, so it must be one printable line."""
+    raw = payload.fuer_agent
+    if raw is None:
+        return None
+    name = str(raw).strip()
+    if not name or len(name) > _FUER_AGENT_MAX or not name.isprintable():
+        raise HTTPException(status_code=422, detail={"error": f"fuer_agent: 1..{_FUER_AGENT_MAX} printable characters", "code": "invalid_fuer_agent"})
+    if not scope.startswith("cloud-user:"):
+        raise HTTPException(status_code=422, detail={"error": "fuer_agent needs a person scope cloud-user:<id>", "code": "fuer_agent_scope"})
+    return name
+
+
 def _may_sign_encrypted(row, scope: str, granted_via: Optional[str]) -> bool:
     """#3230: a key flagged may_sign_encrypted (cloud-api) signs encrypted
     objects in any of its scopes. #5269: the chat-signer profile signs one
@@ -8928,18 +8952,22 @@ def sign_media_links(
             # A late signing call must not reopen a session that just ended.
             raise HTTPException(status_code=403, detail={"error": "this session has ended", "code": "sitzung_beendet"})
 
+    fuer_agent = _sign_fuer_agent(payload, scope)
     ids = list(dict.fromkeys(int(i) for i in payload.ids))
     # #3329: a key flagged may_sign_intern (cloud-api, which checked that the
     # reader is signed in to this tenant) signs intern objects without a grant.
     may_level = bool(getattr(row, "may_sign_intern", False))
     readers = None
-    if may_level and payload.leser_mandanten is not None:
+    if may_level and payload.leser_mandanten is not None and fuer_agent is None:
         if len(payload.leser_mandanten) > 100:
             raise HTTPException(status_code=422, detail={"error": "at most 100 leser_mandanten", "code": "invalid_leser_mandanten"})
         readers = {str(t).strip() for t in payload.leser_mandanten if str(t).strip()}
     objs = {o.id: o for o in db.query(StorageObject).filter(StorageObject.id.in_(ids)).all()}
     grant_via = {g.object_id: g.granted_via for g in db.query(MediaGrant.object_id, MediaGrant.granted_via).filter(
         MediaGrant.scope == scope, MediaGrant.object_id.in_(ids)).all()}
+    if fuer_agent is not None:
+        # #7538: an agent reads what its person owns, not what others shared with her.
+        grant_via = {k: v for k, v in grant_via.items() if v in BESITZ_VIA}
     granted = set(grant_via)
     # project-uploader signs only what its machine account stored itself, even
     # when someone else bound a foreign object to its scope. 6725/I2: except a
@@ -8987,7 +9015,8 @@ def sign_media_links(
         # #3230: only a key flagged may_sign_encrypted (cloud-api) mints links
         # for encrypted objects; the other signing keys of the tenant could
         # otherwise sign any agent's scope and read its encrypted files.
-        if getattr(o, "encrypted", False) and not _may_sign_encrypted(row, scope, grant_via.get(oid)):
+        if getattr(o, "encrypted", False) and (fuer_agent is not None
+                                               or not _may_sign_encrypted(row, scope, grant_via.get(oid))):
             items.append({"id": oid, "error": "encrypted_sign_not_allowed"}); continue
         # #3230: an encrypted object's link lives at most 5 minutes.
         _ttl = min(payload.ttl, 300) if getattr(o, "encrypted", False) else payload.ttl
@@ -9019,6 +9048,9 @@ def sign_media_links(
                 print(f"⚠️ encrypted sign log failed object={oid}: {type(_exc).__name__}", flush=True)
         if _ttl != payload.ttl:
             _item["ttl"] = _ttl
+        if fuer_agent is not None and not public:
+            _item["fuer_agent"] = True
+            print(f"✍️ sign-delegiert key={row.label or row.tenant_id} agent={fuer_agent!r} scope={scope} id={oid} ttl={_ttl}", flush=True)
         items.append(_item)
         signed_n += 1
     expires = datetime.fromtimestamp(int(now) + min_ttl, tz=timezone.utc).isoformat().replace("+00:00", "Z")

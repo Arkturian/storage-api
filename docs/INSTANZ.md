@@ -725,6 +725,25 @@ Gateway-Uploads gehören `system@api` und sind an den Bereich des Agenten gebund
 
 **Rückweg:** Code zurücknehmen. Danach löscht wieder nur der Eigentümer. Die Bindungen aus dem Nachtrag entfernt `--undo`.
 
+## Agenten lesen die Dateien ihres Menschen (#7538)
+
+**Zweck:** Ein Agent soll lesen können, was sein Mensch hochgeladen hat oder was für ihn hochgeladen wurde (Alex, 18.12.2026: „privat heißt alle meine Agenten sollen zugreifen können“). Bisher bekam er über `assets_download` nur Dateien im eigenen Bereich `cloud-session:<Name>`.
+
+- **Weg:** cloud-api (`/api/agents/self/media-urls`) signiert zuerst im Bereich des Agenten. Für die übrigen IDs ermittelt sie den Besitzer des Agenten bei auth-api und ruft `POST /storage/sign` im Bereich `cloud-user:<n>` mit `fuer_agent=<Name>`.
+- **Regel in storage-api:** `fuer_agent` engt nur ein und öffnet nichts, was der Schlüssel nicht ohnehin darf.
+  - Nur Personenbereiche (`cloud-user:`), sonst 422 `fuer_agent_scope`.
+  - Der Name umfasst 1–100 druckbare Zeichen, sonst 422 `invalid_fuer_agent`.
+  - Es zählen nur Bindungen mit `granted_via` aus `routes.BESITZ_VIA` (`upload`, `nachtrag-5585`). Was andere dem Menschen geteilt haben (`share`, `share-ro`), bleibt für seine Agenten zu.
+  - Keine Lesestufen und keine Mandantenlesung: `leser_mandanten` wird nicht beachtet.
+  - Verschlüsselte Objekte bleiben zu (`encrypted_sign_not_allowed`), auch für einen Schlüssel mit `may_sign_encrypted`.
+- **Prüfen:** Je ausgestellten Link steht `sign-delegiert key=… agent='…' scope=cloud-user:<n> id=<id>` im Journal von `storage-api`. Das Element der Antwort trägt `fuer_agent: true`.
+- **Konfiguration:** keine eigene.
+- **Grenzen:** Wer Besitzer ist, entscheidet allein cloud-api über auth-api. storage-api kennt keine Agenten. Eine Kennzeichnung „nur der Hochladende“ für einzelne Dateien gibt es noch nicht. Uploads sensibler Agenten, die an ihren Menschen gebunden sind, lesen damit auch seine anderen Agenten.
+
+- **Vertrag mit cloud-api:** cloud-api übernimmt aus dem zweiten Aufruf nur Elemente mit `fuer_agent: true` oder `public: true`. Ein älterer storage-api-Stand ignoriert das Feld und signiert im Personenbereich wie für das Portal. Seine Elemente tragen keine Kennzeichnung und werden deshalb verworfen. So ist die Reihenfolge beim Ausrollen und Zurücknehmen gleich.
+
+**Rückweg:** cloud-api-Teil oder diesen Commit zurücknehmen. Ohne Aufrufer wirkt das Feld nicht. Ohne diesen Commit verwirft cloud-api die Antworten (siehe Vertrag).
+
 ## Speichernummern nicht zählbar (#5748)
 
 Ohne Schlüssel und ohne Signatur antworten `GET`/`HEAD /storage/media/{id}`, `/storage/media/{id}/trim-bounds`, `/storage/media/{id}/focal` und `GET /storage/objects/{id}` für **jede Nummer, die nicht offen öffentlich ist**, gleich: 403 mit `{"error": "This object is private", "code": "private_media"}`. Dazu zählen fehlende, gelöschte (tombstoned), abgelaufene, nicht öffentliche und `private_media`-Objekte, auch während der Sicherheitsprüfung (vorher 451). Vorher gab es 404 bzw. 401 für das eine und 403 für das andere, und man konnte zählen, welche Nummern belegt sind. Code: `routes._anonym_verbergen`, im HEAD-Weg von `main.py` dieselbe Regel.
