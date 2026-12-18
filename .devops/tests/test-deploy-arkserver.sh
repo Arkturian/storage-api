@@ -311,5 +311,39 @@ run --expect "$C8"; rc=$?
 [[ $rc -ne 0 ]] && grep -q "removes or changes lines" "$T/out" && ok "refused" || { bad "exit $rc"; tail -5 "$T/out"; }
 live_req_c5 && [[ ! -e "$T/fake/events" ]] && ok "nothing touched" || bad "touched"
 
+# #7418: the private package moves verbatim from requirements.txt into
+# requirements-transcoding.txt. Exactly that removal is accepted.
+c5_commit() {  # <name> <requirements.txt> [<requirements-transcoding.txt>]
+  cd "$T/repo"; git rm -q --cached --ignore-unmatch requirements-transcoding.txt; rm -f requirements-transcoding.txt
+  printf '%s' "$2" > requirements.txt
+  if [[ $# -ge 3 ]]; then printf '%s' "$3" > requirements-transcoding.txt; git add requirements-transcoding.txt; fi
+  git add requirements.txt; git commit -qm "$1"; git rev-parse HEAD; git push -q origin main; cd - > /dev/null
+}
+
+echo "S) the git+ line moves into requirements-transcoding.txt: merged, LIVE path line leaves with it"
+C9="$(c5_commit c9 $'fastapi>=0.1\n' $'# moved\ngit+https://example.invalid/mac-transcoding-api.git@dev\n')"
+seed_c5
+run --expect "$C9"; rc=$?
+[[ $rc -eq 0 ]] && ok "exit 0" || { bad "exit $rc"; tail -8 "$T/out"; }
+[[ "$(cat "$T/live/requirements.txt")" == 'fastapi>=0.1' ]] && ok "LIVE requirements.txt without the moved line" \
+  || bad "LIVE requirements: $(tr '\n' '|' < "$T/live/requirements.txt")"
+cmp -s <(git -C "$T/repo" show "$C9:requirements-transcoding.txt") "$T/live/requirements-transcoding.txt" \
+  && ok "requirements-transcoding.txt copied to LIVE" || bad "requirements-transcoding.txt not in LIVE"
+grep -q "1 line(s) moved to requirements-transcoding.txt" "$T/out" && ok "move reported" || bad "no move report"
+
+echo "T) the git+ line is removed without requirements-transcoding.txt: stops, nothing touched"
+C10="$(c5_commit c10 $'fastapi>=0.1\n')"
+seed_c5
+run --expect "$C10"; rc=$?
+[[ $rc -ne 0 ]] && grep -q "removes or changes lines" "$T/out" && ok "refused" || { bad "exit $rc"; tail -5 "$T/out"; }
+live_req_c5 && [[ ! -e "$T/fake/events" ]] && ok "nothing touched" || bad "touched"
+
+echo "U) a line removed that requirements-transcoding.txt does not carry: stops, nothing touched"
+C11="$(c5_commit c11 $'git+https://example.invalid/mac-transcoding-api.git@dev\n' $'git+https://example.invalid/mac-transcoding-api.git@dev\n')"
+seed_c5
+run --expect "$C11"; rc=$?
+[[ $rc -ne 0 ]] && grep -q "removes or changes lines" "$T/out" && ok "refused" || { bad "exit $rc"; tail -5 "$T/out"; }
+live_req_c5 && [[ ! -e "$T/fake/events" ]] && ok "nothing touched" || bad "touched"
+
 echo; echo "passed: $pass  failed: $failn"
 [[ $failn -eq 0 ]]

@@ -186,16 +186,24 @@ merge_requirements() {
   # is backed up and rolled back like every copied file. Nothing is installed
   # here; a missing package, a removed or changed line, or a difference that
   # does not carry over stops the deploy for a decision by hand.
+  # #7418: the one exception is a line removed because it moved verbatim into
+  # the target's requirements-transcoding.txt (the private package of the
+  # core). Its LIVE counterpart leaves requirements.txt with it; the package
+  # stays installed, and the new file is copied like any other file.
   req_new="$(mktemp)"
   local msg
   msg="$("$LIVE/venv/bin/python" -I - "$req_new" "$LIVE/requirements.txt" \
-      <(git show "$from_rev:requirements.txt") <(git show "$target:requirements.txt") <<'PY' 2>&1
+      <(git show "$from_rev:requirements.txt") <(git show "$target:requirements.txt") \
+      <(git show "$target:requirements-transcoding.txt" 2>/dev/null || true) <<'PY' 2>&1
 import difflib, sys
-out, live_p, old_p, new_p = sys.argv[1:5]
+out, live_p, old_p, new_p, moved_p = sys.argv[1:6]
 live = open(live_p).read().splitlines()
 old = open(old_p).read().splitlines()
 new = open(new_p).read().splitlines()
+moved = set(open(moved_p).read().splitlines())
 for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
+    if tag == "delete" and all(l in moved for l in old[i1:i2]):
+        continue
     if tag not in ("equal", "insert"):
         sys.exit(f"requirements.txt removes or changes lines ({tag} {old[i1:i2]!r}) — deploy that by hand")
 carry = {}
@@ -234,7 +242,9 @@ if missing:
     sys.exit("not installed in the LIVE venv: " + "; ".join(missing) + " — install by hand first, then deploy again")
 with open(out, "w") as f:
     f.write("\n".join(carry.get(l, l) for l in new) + "\n")
-print(f"requirements.txt: {len(added)} line(s) added, all installed; {len(carry)} LIVE difference(s) kept")
+gone = [l for l in old if l in moved and l not in new]
+print(f"requirements.txt: {len(added)} line(s) added, all installed; {len(carry)} LIVE difference(s) kept"
+      + (f"; {len(gone)} line(s) moved to requirements-transcoding.txt" if gone else ""))
 PY
 )" || die "$msg"
   echo "  $msg"

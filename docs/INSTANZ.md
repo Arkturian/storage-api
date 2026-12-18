@@ -188,6 +188,12 @@ Zuletzt geprobt: 01.12.2026 auf arkserver. Zurück auf a6b2f85 um 01:30:30Z, Hea
 
 **Rückweg:** Commit zurücknehmen. Das Skript bricht dann bei `requirements.txt` wieder ab; die zusätzliche Zeile in LIVE stört nicht.
 
+**Privates Paket in eigener Datei (#7418):** mac-transcoding-api steht seit #7418 nicht mehr in `requirements.txt`, sondern in `requirements-transcoding.txt` (beide Zeilen wörtlich verschoben). Damit bauen studio-test, die CI und die Kundeninstanzen ihre venv aus `requirements.txt` ohne Zugang zum privaten Repo. Nur der Kern und oneal installieren die zweite Datei.
+- **Ausrollen am Kern:** `merge_requirements` lässt eine aus `requirements.txt` entfernte Zeile genau dann zu, wenn sie wörtlich in `requirements-transcoding.txt` des Ziels steht. Ihre LIVE-Entsprechung (der lokale Pfad) verlässt `requirements.txt` mit ihr. Jede andere Entfernung bricht weiter ab. `requirements-transcoding.txt` geht wie jede Datei nach LIVE. Installiert wird nichts, das Paket bleibt in der venv.
+- **`deploy.yml` (nur von Hand):** schreibt die Zeile in `requirements-transcoding.txt` auf den lokalen Pfad um und installiert beide Dateien.
+- **oneal:** `wechsel.sh` setzt den lokalen Pfad in der Datei, die die Zeile im Ziel trägt (vor #7418 `requirements.txt`, danach `requirements-transcoding.txt`).
+- **Rückweg:** voriger Commit. Das Zurück-Ausrollen fügt die `git+`-Zeile wieder in `requirements.txt` ein. Das bricht ab, weil sie auf eine URL zeigt. Darum zurück über die Sicherung des Releases (`rueckweg`-Skript mit `requirements.txt` und `requirements-transcoding.txt`) und nicht über ein neues Release.
+
 ## Dateien an Ort und Stelle (Referenzen, #4561)
 
 **Zweck:** Eine Datei auf der Maschine der Instanz wird im Storage registriert (ID, Metadaten, Suche, `/storage/media/<id>`), **ohne Kopie**. Sie bleibt im Ordner, im Finder auffindbar. Die Rechte und die Signierung sind dieselben wie bei kopierten Dateien.
@@ -839,7 +845,7 @@ oneal läuft nicht über den Kundenlauf, sondern als eigener Dienst unter `/var/
 - **Stand:** f6036b3, seit 15.12.2026 19:58:31Z (#6803, zweitgeprüft in #6799), vorher 3e39b32 (08.12., #4516).
 - **Heben:** `wechsel.sh <volle SHA>` aus dem Bot-Home von Storage (`oneal-6803/`). Es setzt die abweichende Zeile der `requirements.txt` neu, prüft `import main`, startet beide Units neu und wartet auf Health. Neue Pakete installiert es nicht; vorher `requirements.txt` beider Stände vergleichen.
 - **Lokal abweichend:**
-  - `requirements.txt` hat die Zeile für mac-transcoding als lokalen Pfad.
+  - Die Zeile für mac-transcoding steht als lokaler Pfad in `requirements.txt`, ab #7418 in `requirements-transcoding.txt`.
   - `.env` setzt `STORAGE_REFERENCE_ROOTS` und `STORAGE_REFERENCE_TENANT_ROOTS` (gsg unter `/mnt/bilder`).
   - `DEFAULT_TENANT_ID` ist nicht gesetzt; der Start warnt deshalb, das Verhalten ist gewollt unverändert.
 - **`cryptography` muss im venv liegen.** Seit der Verschlüsselung (#3230) importiert main `storage.encryption`, und `requirements.txt` nennt `cryptography` nicht. Am Kern kommt es über google-auth mit, auf aiserver nicht (google-auth 2.45). Dort von Hand installiert: `cryptography==49.0.0`, wie am Kern. Ohne das Paket startet der Dienst nicht (`ModuleNotFoundError`). Vor jedem Neustart deshalb zuerst `venv/bin/python -c "import main"` prüfen.

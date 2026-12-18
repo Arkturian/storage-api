@@ -1,0 +1,7 @@
+# #7418: only the core (arkserver) and oneal use the transcoding-api client. A
+# private repository: studio, CI tests and customer instances install
+# requirements.txt alone and do not need it (customers convert with ffmpeg,
+# mode "lokal", #7000). The two lines below moved here verbatim from
+# requirements.txt; deploy-arkserver.sh accepts exactly that move.
+# Transcoding (deployment scripts convert this to local path)
+git+https://github.com/apopovic77/mac-transcoding-api.git@dev

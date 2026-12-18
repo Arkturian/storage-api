@@ -139,9 +139,9 @@ jobs:
             else
               cd /var/code/mac-transcoding-api && git fetch origin && git reset --hard origin/dev && cd -
             fi
-            sed -i 's|git+https://github.com/apopovic77/mac-transcoding-api.git@[a-z]*|/var/code/mac-transcoding-api|g' requirements.txt
+            sed -i 's|git+https://github.com/apopovic77/mac-transcoding-api.git@[a-z]*|/var/code/mac-transcoding-api|g' requirements-transcoding.txt  # #7418
 
-            pip install --no-cache-dir -r requirements.txt
+            pip install --no-cache-dir -r requirements.txt -r requirements-transcoding.txt
 
             # Sync STORAGE_UPLOAD_DIR from systemd unit to .env (cleanup cron needs it)
             UPLOAD_DIR=$(systemctl show storage-api.service -p Environment 2>/dev/null | grep -oP 'STORAGE_UPLOAD_DIR=\K[^ "]+' || true)
@@ -251,17 +251,17 @@ jobs:
             else
               cd /var/code/mac-transcoding-api && git fetch origin && git reset --hard origin/dev && cd -
             fi
-            sed -i 's|git+https://github.com/apopovic77/mac-transcoding-api.git@[a-z]*|/var/code/mac-transcoding-api|g' requirements.txt
+            sed -i 's|git+https://github.com/apopovic77/mac-transcoding-api.git@[a-z]*|/var/code/mac-transcoding-api|g' requirements-transcoding.txt  # #7418
 
             # Install deps only when requirements.txt (post-sed) or the
             # mac-transcoding-api checkout actually changed — code-only deploys
             # skip pip entirely.
             MAC_SHA=$(git -C /var/code/mac-transcoding-api rev-parse HEAD 2>/dev/null || echo none)
-            REQ_HASH="$(sha256sum requirements.txt | cut -d' ' -f1)-$MAC_SHA"
+            REQ_HASH="$(cat requirements.txt requirements-transcoding.txt | sha256sum | cut -d' ' -f1)-$MAC_SHA"
             STAMP_FILE=venv/.deps-stamp
             if [ "$(cat "$STAMP_FILE" 2>/dev/null || true)" != "$REQ_HASH" ]; then
               pip install --upgrade pip
-              pip install -r requirements.txt
+              pip install -r requirements.txt -r requirements-transcoding.txt
               echo "$REQ_HASH" > "$STAMP_FILE"
             else
               echo "Dependencies unchanged ($REQ_HASH) — skipping pip install"
@@ -367,10 +367,10 @@ jobs:
             fi
 
             # Convert git URL to local path for mac-transcoding-api
-            sed -i 's|git+https://github.com/apopovic77/mac-transcoding-api.git@dev|/var/code/mac-transcoding-api|g' requirements.txt
+            sed -i 's|git+https://github.com/apopovic77/mac-transcoding-api.git@dev|/var/code/mac-transcoding-api|g' requirements-transcoding.txt  # #7418
 
             # Install dependencies (Python 3.13 compatible)
-            pip install --no-cache-dir -r requirements.txt
+            pip install --no-cache-dir -r requirements.txt -r requirements-transcoding.txt
 
             # Sync STORAGE_UPLOAD_DIR from systemd unit to .env (cleanup cron needs it)
             UPLOAD_DIR=$(sudo systemctl show storage-api.service -p Environment 2>/dev/null | grep -oP 'STORAGE_UPLOAD_DIR=\K[^ "]+' || true)
