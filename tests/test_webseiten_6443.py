@@ -41,6 +41,8 @@ def web(env, monkeypatch):  # noqa: F811
     from storage import referenz_wurzeln, drive_kennung
     from storage.service import generic_storage
     views = env["views"]
+    if not hasattr(os, "setxattr"):
+        pytest.skip("Python has no xattrs on this platform (#7418)")
     try:
         os.setxattr(str(env["view"] / "keep.txt"), "user.test", b"1")
     except OSError:

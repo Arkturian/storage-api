@@ -23,6 +23,8 @@ from storage import opencloud as oc  # noqa: E402
 
 
 def _xattrs_supported(d: Path) -> bool:
+    if not hasattr(os, "setxattr"):   # macOS (#7418)
+        return False
     probe = d / ".xattr-probe"
     probe.write_text("x")
     try:

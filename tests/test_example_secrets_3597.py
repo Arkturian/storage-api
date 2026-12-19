@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -84,7 +85,9 @@ def find_problems(text: str) -> list[str]:
 
 def test_example_files_hold_placeholders_only():
     files = _example_files()
-    assert any(p.name == ".env.aiserver.example" for p in files), "scanner found no example files"
+    # studio-test never sends .env* to studio (macOS); the pipeline and the core run Linux (#7418).
+    expected = ".env.aiserver.example" if sys.platform == "linux" else "opencloud_bindings.example.json"
+    assert any(p.name == expected for p in files), "scanner found no example files"
     found = {}
     for p in files:
         problems = find_problems(p.read_text(encoding="utf-8", errors="replace"))

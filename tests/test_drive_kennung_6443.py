@@ -44,6 +44,8 @@ class Uhr:
 
 @pytest.fixture
 def drive(env, tmp_path):  # noqa: F811
+    if not hasattr(os, "setxattr"):
+        pytest.skip("Python has no xattrs on this platform (#7418)")
     try:
         os.setxattr(str(env["view"] / "keep.txt"), "user.test", b"1")
     except OSError:
