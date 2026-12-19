@@ -24,6 +24,8 @@ def _video(pfad, breite=1280, hoehe=720, sekunden=3, ton=True, farbe=True):
         cmd += ["-f", "lavfi", "-i", f"sine=frequency=440:duration={sekunden}", "-c:a", "aac"]
     cmd += ["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"]
     if farbe:
+        # ffmpeg 9 takes primaries and transfer from the frames, older versions from the options (#7418)
+        cmd += ["-vf", "setparams=color_primaries=bt709:color_trc=iec61966-2-1:colorspace=smpte170m"]
         cmd += ["-color_primaries", "bt709", "-color_trc", "iec61966-2-1", "-colorspace", "smpte170m"]
     subprocess.run(cmd + [str(pfad)], check=True)
     return Path(pfad).read_bytes()

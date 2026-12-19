@@ -190,6 +190,8 @@ merge_requirements() {
   # the target's requirements-transcoding.txt (the private package of the
   # core). Its LIVE counterpart leaves requirements.txt with it; the package
   # stays installed, and the new file is copied like any other file.
+  # A line may also gain a platform marker (pysqlite3-binary has wheels for
+  # Linux only) if it stays the same requirement and the marker holds here.
   req_new="$(mktemp)"
   local msg
   msg="$("$LIVE/venv/bin/python" -I - "$req_new" "$LIVE/requirements.txt" \
@@ -201,11 +203,31 @@ live = open(live_p).read().splitlines()
 old = open(old_p).read().splitlines()
 new = open(new_p).read().splitlines()
 moved = set(open(moved_p).read().splitlines())
+try:
+    from packaging.requirements import InvalidRequirement, Requirement
+except ImportError:
+    sys.exit("packaging not importable in the LIVE venv — cannot check new requirements")
+
+
+def only_gains_marker(before, after):
+    """Same package, extras and versions; only a marker is new, and it holds in this venv."""
+    try:
+        a, b = (Requirement(l.split("#", 1)[0].strip()) for l in (before, after))
+    except InvalidRequirement:
+        return False
+    return ((a.name, a.extras, a.specifier, a.url) == (b.name, b.extras, b.specifier, None)
+            and a.marker is None and b.marker is not None and b.marker.evaluate())
+
+
+marked = {}
 for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
     # Only the private git+ requirement (and its comments) may move: a plain
     # package that moved would silently leave requirements.txt (#7418 H1).
     if tag == "delete" and all(l in moved and (l.strip().startswith(("git+", "#")) or not l.strip())
                                for l in old[i1:i2]):
+        continue
+    if tag == "replace" and i2 - i1 == j2 - j1 and all(map(only_gains_marker, old[i1:i2], new[j1:j2])):
+        marked.update(zip(old[i1:i2], new[j1:j2]))
         continue
     if tag not in ("equal", "insert"):
         sys.exit(f"requirements.txt removes or changes lines ({tag} {old[i1:i2]!r}) — deploy that by hand")
@@ -216,15 +238,14 @@ for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old, live, autojunk=Fal
     if tag != "replace" or i2 - i1 != j2 - j1:
         sys.exit(f"LIVE requirements.txt drifts beyond a line-for-line difference ({tag}) — deploy that by hand")
     carry.update(zip(old[i1:i2], live[j1:j2]))
+for l in marked:
+    if l in carry:
+        sys.exit(f"requirements.txt changes {l!r}, where LIVE deliberately differs — deploy that by hand")
 added = [l for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes()
          if tag == "insert" for l in new[j1:j2]]
 from importlib import metadata
-try:
-    from packaging.requirements import InvalidRequirement, Requirement
-except ImportError:
-    sys.exit("packaging not importable in the LIVE venv — cannot check new requirements")
 missing = []
-for line in added:
+for line in added + list(marked.values()):
     spec = line.split("#", 1)[0].strip()
     if not spec:
         continue
@@ -247,7 +268,8 @@ with open(out, "w") as f:
     f.write("\n".join(carry.get(l, l) for l in new) + "\n")
 gone = [l for l in old if l in moved and l not in new]
 print(f"requirements.txt: {len(added)} line(s) added, all installed; {len(carry)} LIVE difference(s) kept"
-      + (f"; {len(gone)} line(s) moved to requirements-transcoding.txt" if gone else ""))
+      + (f"; {len(gone)} line(s) moved to requirements-transcoding.txt" if gone else "")
+      + (f"; {len(marked)} line(s) gained a platform marker" if marked else ""))
 PY
 )" || die "$msg"
   echo "  $msg"

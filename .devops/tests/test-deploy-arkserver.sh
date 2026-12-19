@@ -352,5 +352,41 @@ run --expect "$C12"; rc=$?
 [[ $rc -ne 0 ]] && grep -q "removes or changes lines" "$T/out" && ok "refused" || { bad "exit $rc"; tail -5 "$T/out"; }
 live_req_c5 && [[ ! -e "$T/fake/events" ]] && ok "nothing touched" || bad "touched"
 
+# #7418: a line gains a platform marker (pysqlite3-binary exists for Linux only).
+GIT_LINE='git+https://example.invalid/mac-transcoding-api.git@dev'
+C13="$(c5_commit c13 "packaging>=1"$'\n'"$GIT_LINE"$'\n')"
+seed_c13() {  # [<first LIVE line>]
+  seed_c5
+  printf '%s\n/var/code/mac-transcoding-api\n' "${1:-packaging>=1}" > "$T/live/requirements.txt"
+  echo "$C13" > "$T/live/.deployed-rev"; echo "$C13" > "$T/live/.deployed-commit"
+}
+refuses_c13() {  # <commit> <message> [<first LIVE line>]
+  seed_c13 "${3:-}"; cp "$T/live/requirements.txt" "$T/before"
+  run --expect "$1"; rc=$?
+  [[ $rc -ne 0 ]] && grep -q "$2" "$T/out" && ok "refused" || { bad "exit $rc"; tail -5 "$T/out"; }
+  cmp -s "$T/before" "$T/live/requirements.txt" && [[ ! -e "$T/fake/events" ]] && ok "nothing touched" || bad "touched"
+}
+
+echo "W) a line gains a marker that holds here: merged, LIVE difference kept"
+C14="$(c5_commit c14 'packaging>=1; sys_platform == "linux"'$'\n'"$GIT_LINE"$'\n')"
+seed_c13
+run --expect "$C14"; rc=$?
+[[ $rc -eq 0 ]] && ok "exit 0" || { bad "exit $rc"; tail -8 "$T/out"; }
+[[ "$(cat "$T/live/requirements.txt")" == 'packaging>=1; sys_platform == "linux"'$'\n/var/code/mac-transcoding-api' ]] \
+  && ok "marker in LIVE, local path kept" || bad "LIVE requirements: $(tr '\n' '|' < "$T/live/requirements.txt")"
+grep -q "1 line(s) gained a platform marker" "$T/out" && ok "reported" || bad "no report"
+
+echo "X) the marker does not hold here: stops, nothing touched"
+C15="$(c5_commit c15 'packaging>=1; sys_platform == "win32"'$'\n'"$GIT_LINE"$'\n')"
+refuses_c13 "$C15" "removes or changes lines"
+
+echo "Y) a marker and another version at once: stops, nothing touched"
+C16="$(c5_commit c16 'packaging>=2; sys_platform == "linux"'$'\n'"$GIT_LINE"$'\n')"
+refuses_c13 "$C16" "removes or changes lines"
+
+echo "Z) LIVE deliberately differs at the marked line: stops, nothing touched"
+C17="$(c5_commit c17 'packaging>=1; sys_platform == "linux"'$'\n'"$GIT_LINE"$'\n')"
+refuses_c13 "$C17" "LIVE deliberately differs" "packaging>=1,<99"
+
 echo; echo "passed: $pass  failed: $failn"
 [[ $failn -eq 0 ]]
