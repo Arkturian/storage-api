@@ -164,3 +164,29 @@ def test_agent_mandant_required(env, mandant):
     c, ids = env
     r = _post(c, [ids["eigen"]], fuer_agent="CloudV2-team", agent_mandant=mandant)
     assert r.status_code == 422 and r.json()["detail"]["code"] == "agent_mandant_fehlt", r.text
+
+
+META = {"original_filename", "mime_type", "file_size_bytes", "checksum", "width", "height"}
+
+
+def test_signed_item_carries_the_file_facts(env):
+    """GET /objects stays 404 for the agent, so name, type, size and checksum come with the link."""
+    c, ids = env
+    d = next(main.app.dependency_overrides[get_db]())
+    o = d.get(StorageObject, ids["eigen"])
+    o.original_filename, o.mime_type, o.file_size_bytes, o.checksum = "plan.zip", "application/zip", 9, "ab"
+    d.commit()
+    it = _items(_post(c, [ids["eigen"]], fuer_agent="CloudV2-team"))[ids["eigen"]]
+    assert set(it["meta"]) == META
+    assert (it["meta"]["original_filename"], it["meta"]["mime_type"]) == ("plan.zip", "application/zip")
+    assert (it["meta"]["file_size_bytes"], it["meta"]["checksum"]) == (9, "ab")
+
+
+def test_no_facts_without_a_delegated_signature(env):
+    c, ids = env
+    it = _items(_post(c, list(ids.values()), fuer_agent="CloudV2-team"))
+    assert {i for i, v in it.items() if "meta" in v} == {i for i, v in it.items() if v.get("fuer_agent") is True}
+    for k in ("geteilt", "verschl", "intern", "ungebunden", "kundenmandant", "oeffentlich"):
+        assert "meta" not in it[ids[k]], k
+    it = _items(_post(c, [ids["eigen"], ids["geteilt"]]))
+    assert not any("meta" in v for v in it.values()), "the portal path is unchanged"

@@ -8853,6 +8853,16 @@ def _sign_fuer_agent(payload: "SignRequest", scope: str) -> Optional[str]:
     return name
 
 
+def _delegated_meta(obj) -> dict:
+    """#7538: what the caller needs to name and check the file it may now read.
+
+    GET /storage/objects/{id} stays 404 for an agent the object is not bound
+    to (#3030), so the delegated link carries these facts itself. Only for an
+    object signed in the same step; names as in StorageObjectResponse."""
+    return {k: getattr(obj, k, None) for k in (
+        "original_filename", "mime_type", "file_size_bytes", "checksum", "width", "height")}
+
+
 def _may_sign_encrypted(row, scope: str, granted_via: Optional[str]) -> bool:
     """#3230: a key flagged may_sign_encrypted (cloud-api) signs encrypted
     objects in any of its scopes. #5269: the chat-signer profile signs one
@@ -9094,6 +9104,7 @@ def sign_media_links(
             _item["ttl"] = _ttl
         if fuer_agent is not None and not public:
             _item["fuer_agent"] = True
+            _item["meta"] = _delegated_meta(o)
             print(f"✍️ sign-delegiert key={row.label or row.tenant_id} agent={fuer_agent!r} mandant={agent_mandant!r} scope={scope} id={oid} ttl={_ttl}", flush=True)
         items.append(_item)
         signed_n += 1
