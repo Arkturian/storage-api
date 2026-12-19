@@ -11,8 +11,15 @@ unit. A change on the host goes into this folder in the same step, and a
 change here is rolled out by hand (copy, `systemctl daemon-reload`, restart).
 
 Secrets stay out: units reference `EnvironmentFile=` paths only
-(`/etc/storage-api/secrets.env`, `/etc/cloud-secrets/*.env`,
-`/etc/cloud-api-federation.env`).
+(`/etc/storage-api/secrets.env`, `/etc/cloud-secrets/*.env`).
+
+The workers do not load `/etc/cloud-api-federation.env` (#7509, 19.12.2026):
+they read none of its names, and being loaded last it could have overwritten
+their own `OPENAI_API_KEY`. The drop-ins `federation-env.conf` of
+celery-worker, storage-ai-worker and storage-safety-worker are gone; copies lie
+in `/var/backups/storage-api/7509-federation-env-20261219/`. Way back: copy
+them into `<unit>.service.d/federation-env.conf`, `daemon-reload`, restart
+(rehearsed on 19.12.2026: back 07:30:26Z, forward 07:30:42Z, all three active).
 
 Not mirrored here: `storage-api.service` (main service), `storage-safety-worker`,
 `storage-embeddings-worker`. Exception: `storage-api.service.d/70-reference-roots-4561.conf`
