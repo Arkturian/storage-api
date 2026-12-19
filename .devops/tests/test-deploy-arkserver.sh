@@ -388,5 +388,10 @@ echo "Z) LIVE deliberately differs at the marked line: stops, nothing touched"
 C17="$(c5_commit c17 'packaging>=1; sys_platform == "linux"'$'\n'"$GIT_LINE"$'\n')"
 refuses_c13 "$C17" "LIVE deliberately differs" "packaging>=1,<99"
 
+echo "AA) the marked line points to a URL: stops, nothing touched"
+C18="$(c5_commit c18 $'packaging\n'"$GIT_LINE"$'\n')"
+C19="$(c5_commit c19 'packaging @ https://example.invalid/p.whl ; sys_platform == "linux"'$'\n'"$GIT_LINE"$'\n')"
+C13="$C18"; refuses_c13 "$C19" "removes or changes lines" "packaging"
+
 echo; echo "passed: $pass  failed: $failn"
 [[ $failn -eq 0 ]]

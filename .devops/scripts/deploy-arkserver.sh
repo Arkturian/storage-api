@@ -215,8 +215,8 @@ def only_gains_marker(before, after):
         a, b = (Requirement(l.split("#", 1)[0].strip()) for l in (before, after))
     except InvalidRequirement:
         return False
-    return ((a.name, a.extras, a.specifier, a.url) == (b.name, b.extras, b.specifier, None)
-            and a.marker is None and b.marker is not None and b.marker.evaluate())
+    return ((a.name, a.extras, a.specifier) == (b.name, b.extras, b.specifier)
+            and a.url is None and b.url is None and a.marker is None and b.marker is not None and b.marker.evaluate())
 
 
 marked = {}
