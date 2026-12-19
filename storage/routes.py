@@ -7,6 +7,7 @@ from sqlalchemy import func, or_, not_, and_
 from typing import Optional, List, Any, Dict, Tuple
 import json
 import asyncio
+import logging
 import os
 import re
 import hmac
@@ -2160,6 +2161,23 @@ async def create_upload_ticket(
     }
 
 
+async def _enqueue_derived(db: Session, obj: StorageObject, ai_mode: Optional[str]) -> None:
+    """Ticket and chunk uploads: the analysis that was asked for, and the stream of a video.
+
+    A video gets its HLS stream without any analysis too, as on /upload (#7623).
+    Any other type with ai_mode "none" is left alone.
+    """
+    from storage.medientyp import medientyp
+    mode = ai_mode or "none"
+    if mode == "none" and not medientyp(obj.mime_type).startswith("video/"):
+        return
+    try:
+        from storage.service import enqueue_ai_safety_and_transcoding
+        await enqueue_ai_safety_and_transcoding(obj, db=db, ai_mode=mode)
+    except Exception:  # never fail the upload over derived data
+        logging.getLogger(__name__).exception("storage object %s: derived data not queued (ai_mode=%s)", obj.id, mode)
+
+
 @router.put("/upload-ticket/{token}", response_model=StorageObjectResponse)
 async def consume_upload_ticket(
     token: str,
@@ -2224,12 +2242,7 @@ async def _consume_upload_ticket(ticket: Dict[str, Any], request: Request, db: S
     elif ticket["is_public"]:
         _abuse.shadow_soon(saved_obj, "upload_public")
 
-    if ticket["ai_mode"] and ticket["ai_mode"] != "none":
-        try:
-            from storage.service import enqueue_ai_safety_and_transcoding
-            await enqueue_ai_safety_and_transcoding(saved_obj, db=db, ai_mode=ticket["ai_mode"])
-        except Exception as exc:  # never fail the upload over analysis
-            print(f"⚠️ ticket upload: analysis enqueue failed for {saved_obj.id}: {exc}")
+    await _enqueue_derived(db, saved_obj, ticket["ai_mode"])
 
     if ticket.get("grant_scope"):
         from types import SimpleNamespace as _NS
@@ -2723,12 +2736,7 @@ async def upload_chunk(
     elif sess["is_public"]:
         _abuse.shadow_soon(saved_obj, "upload_public")
 
-    if sess["ai_mode"] and sess["ai_mode"] != "none":
-        try:
-            from storage.service import enqueue_ai_safety_and_transcoding
-            await enqueue_ai_safety_and_transcoding(saved_obj, db=db, ai_mode=sess["ai_mode"])
-        except Exception as exc:
-            print(f"⚠️ chunk upload: analysis enqueue failed for {saved_obj.id}: {exc}")
+    await _enqueue_derived(db, saved_obj, sess["ai_mode"])
 
     _bound = _bind_on_upload(db, saved_obj, grant_scope, current_user)
     _resp = StorageObjectResponse.from_orm(saved_obj)
